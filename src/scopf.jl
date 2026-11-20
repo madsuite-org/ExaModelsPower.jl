@@ -191,11 +191,12 @@ function _scopf_narrow(d, gen_out, branch_out, K, corrective_action_ratio, ::Typ
     pmin = repeat(d.pmin, 1, Ns); pmax = repeat(d.pmax, 1, Ns)
     qmin = repeat(d.qmin, 1, Ns); qmax = repeat(d.qmax, 1, Ns)
 
-    # The corrective adjustment `extra >= 0`: zero in the base case, capped at a
-    # fraction of pmax in a contingency, and zero for a unit that has tripped.
+    # The corrective adjustment `extra`: zero in the base case, bidirectional and
+    # capped at a fraction of pmax in a contingency, and zero for a unit that has tripped.
     extramin = zeros(T, ngen, Ns)
     extramax = zeros(T, ngen, Ns)
     for c = 2:Ns
+        extramin[:, c] .= .-corrective_action_ratio .* d.pmax
         extramax[:, c] .= corrective_action_ratio .* d.pmax
     end
 
@@ -204,6 +205,7 @@ function _scopf_narrow(d, gen_out, branch_out, K, corrective_action_ratio, ::Typ
         if g != 0
             pmin[g, c] = 0; pmax[g, c] = 0
             qmin[g, c] = 0; qmax[g, c] = 0
+            extramin[g, c] = 0
             extramax[g, c] = 0
         end
     end
@@ -402,7 +404,7 @@ function _scopf_twostage_narrow(d, gen_out, branch_out, K, corrective_action_rat
 
     pmin = repeat(d.pmin, 1, K); pmax = repeat(d.pmax, 1, K)
     qmin = repeat(d.qmin, 1, K); qmax = repeat(d.qmax, 1, K)
-    extramin = zeros(T, ngen, K)
+    extramin = repeat(.-corrective_action_ratio .* d.pmax, 1, K)
     extramax = repeat(corrective_action_ratio .* d.pmax, 1, K)
     for k = 1:K
         g = gen_out[k]

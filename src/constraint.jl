@@ -178,3 +178,68 @@ function c_active_power_balance_dc(b)
     return b.pd + b.gs
 end
 
+# ── SOC / QC W-space formulations ──────────────────────────────────────────────
+#
+# SOC (Second Order Cone) and QC (Quadratic Convex) relaxations use lifted voltage
+# variables in the W-space:
+#   - w[i]: voltage magnitude squared at bus i (w = |V|^2)
+#   - wr[(i,j)]: real part of voltage product V_i * conj(V_j)
+#   - wi[(i,j)]: imaginary part of voltage product V_i * conj(V_j)
+#
+# The power flow equations are linear in these variables. The relationship is:
+#   w_i = vm_i^2
+#   wr_ij = vm_i * vm_j * cos(va_i - va_j)
+#   wi_ij = vm_i * vm_j * sin(va_i - va_j)
+#
+# Substituting into the polar form equations gives the W-space form, using the
+# same precomputed admittance coefficients c1..c8.
+
+function c_to_active_power_flow_w(b, p_f, w_f, wr, wi)
+    return p_f - b.c5 * w_f - b.c3 * wr - b.c4 * wi
+end
+
+function c_to_reactive_power_flow_w(b, q_f, w_f, wr, wi)
+    return q_f + b.c6 * w_f + b.c4 * wr - b.c3 * wi
+end
+
+function c_from_active_power_flow_w(b, p_t, w_t, wr, wi)
+    return p_t - b.c7 * w_t - b.c1 * wr + b.c2 * wi
+end
+
+function c_from_reactive_power_flow_w(b, q_t, w_t, wr, wi)
+    return q_t + b.c8 * w_t + b.c2 * wr + b.c1 * wi
+end
+
+# Active and reactive power balance demand in W-space
+function c_active_power_balance_demand_w(b, w)
+    return b.pd + b.gs * w
+end
+
+function c_reactive_power_balance_demand_w(b, w)
+    return b.qd - b.bs * w
+end
+
+# SOC relaxation of voltage product constraint: w_i * w_j >= wr_ij^2 + wi_ij^2
+# This is the rotated second-order cone form: ||[2*wr, 2*wi, w_i - w_j]||_2 <= w_i + w_j
+# Which simplifies to the quadratic inequality: w_i * w_j >= wr^2 + wi^2
+function c_soc_voltage_product(w_i, w_j, wr_ij, wi_ij)
+    return w_i * w_j - wr_ij^2 - wi_ij^2
+end
+
+# SOC thermal limit: p^2 + q^2 <= w * rating^2
+# This is the rotated second-order cone form: ||[2*p, 2*q]||_2 <= w * rating^2
+function c_soc_thermal_limit(w, p, q, rating)
+    return p^2 + q^2 - w * rating^2
+end
+
+# W-space angle difference constraint
+# For SOC formulation, the angle difference θ_i - θ_j is implicit in wr/wi.
+# Since tan(θ_i - θ_j) = wi / wr, we can constrain the angle difference through:
+# tan(angmin) * wr <= wi <= tan(angmax) * wr  (when wr > 0)
+# For the general case, this is handled through the wr/wi variable bounds computed
+# from voltage and angle limits. This function returns zero as a placeholder since
+# the constraint is enforced through variable bounds in opf_args.
+function c_phase_angle_diff_w(wr, wi)
+    return zero(typeof(wr))
+end
+

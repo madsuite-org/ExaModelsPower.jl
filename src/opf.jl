@@ -153,6 +153,36 @@ function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
         p_start = opf_start(_resolve_start(s.p, p), narc, T),
         q_start = opf_start(_resolve_start(s.q, p), narc, T),
         pf_start = opf_start(_resolve_start(s.pf, p), nbranch, T),
+        # W-space variables for SOC/QC formulations
+        w_start = opf_start(_resolve_start(get(s, :w, one(T)), p), nbus, T) .^ 2,
+        # Bus pairs: for each branch, store (from_bus, to_bus) tuple
+        buspairs = [(br.f_bus, br.t_bus) for br in p.branch],
+        # Starting points for voltage products
+        wr_start = [opf_start(_resolve_start(s.vm, p), nbus, T)[br.f_bus] *
+                    opf_start(_resolve_start(s.vm, p), nbus, T)[br.t_bus] *
+                    cos(opf_start(_resolve_start(s.va, p), nbus, T)[br.f_bus] -
+                        opf_start(_resolve_start(s.va, p), nbus, T)[br.t_bus]) for br in p.branch],
+        wi_start = [opf_start(_resolve_start(s.vm, p), nbus, T)[br.f_bus] *
+                    opf_start(_resolve_start(s.vm, p), nbus, T)[br.t_bus] *
+                    sin(opf_start(_resolve_start(s.va, p), nbus, T)[br.f_bus] -
+                        opf_start(_resolve_start(s.va, p), nbus, T)[br.t_bus]) for br in p.branch],
+        # Voltage product bounds using precise angle limits
+        wr_min = [let c_min = min(cos(p.angmin[i]), cos(p.angmax[i]))
+                      c_min >= 0 ? p.vmin[br.f_bus] * p.vmin[br.t_bus] * c_min :
+                                   p.vmax[br.f_bus] * p.vmax[br.t_bus] * c_min
+                  end for (i, br) in enumerate(p.branch)],
+        wr_max = [let c_max = max(cos(p.angmin[i]), cos(p.angmax[i]))
+                      c_max >= 0 ? p.vmax[br.f_bus] * p.vmax[br.t_bus] * c_max :
+                                   p.vmin[br.f_bus] * p.vmin[br.t_bus] * c_max
+                  end for (i, br) in enumerate(p.branch)],
+        wi_min = [let s_min = min(sin(p.angmin[i]), sin(p.angmax[i]))
+                      s_min >= 0 ? p.vmin[br.f_bus] * p.vmin[br.t_bus] * s_min :
+                                   p.vmax[br.f_bus] * p.vmax[br.t_bus] * s_min
+                  end for (i, br) in enumerate(p.branch)],
+        wi_max = [let s_max = max(sin(p.angmin[i]), sin(p.angmax[i]))
+                      s_max >= 0 ? p.vmax[br.f_bus] * p.vmax[br.t_bus] * s_max :
+                                   p.vmin[br.f_bus] * p.vmin[br.t_bus] * s_max
+                  end for (i, br) in enumerate(p.branch)],
     )
 
     return (convert_data(data, backend),)
@@ -194,6 +224,9 @@ struct Rect <: OPFForm end
 "The DC linearization: `va` only, flows per branch, no reactive half."
 struct DC <: OPFForm end
 
+"Second-Order Cone relaxation: W-space variables `w`, `wr`, `wi` with SOC constraints."
+struct SOC <: OPFForm end
+
 
 
 # ── variables ────────────────────────────────────────────────────────────────
@@ -210,13 +243,20 @@ function add_voltage!(core, ::Rect, d)
     return core, (; vr, vim)
 end
 
-function add_generation!(core, ::Union{Polar,Rect}, d)
+function add_voltage!(core, ::SOC, d)
+    @add_var(core, w, length(d.bus); start = d.w_start, lvar = d.vmin2, uvar = d.vmax2)
+    @add_var(core, wr, length(d.branch); start = d.wr_start, lvar = d.wr_min, uvar = d.wr_max)
+    @add_var(core, wi, length(d.branch); start = d.wi_start, lvar = d.wi_min, uvar = d.wi_max)
+    return core, (; w, wr, wi)
+end
+
+function add_generation!(core, ::Union{Polar,Rect,SOC}, d)
     @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
     @add_var(core, qg, length(d.gen); start = d.qg_start, lvar = d.qmin, uvar = d.qmax)
     return core, (; pg, qg)
 end
 
-function add_flows!(core, ::Union{Polar,Rect}, d)
+function add_flows!(core, ::Union{Polar,Rect,SOC}, d)
     @add_var(core, p, length(d.arc); start = d.p_start, lvar = -d.rate_a, uvar = d.rate_a)
     @add_var(core, q, length(d.arc); start = d.q_start, lvar = -d.rate_a, uvar = d.rate_a)
     return core, (; p, q)
@@ -237,12 +277,17 @@ end
 
 @inline c_ref(::Union{Polar,DC}, V, i, idx...) = c_ref_angle_polar(V.va[i, idx...])
 @inline c_ref(::Rect, V, i, idx...) = c_ref_angle_rect(V.vr[i, idx...], V.vim[i, idx...])
+# SOC: no explicit angle variables, reference is implicit in W-space
+@inline c_ref(::SOC, V, i, idx...) = zero(eltype(V.w))
 
 @inline c_angle(::Union{Polar,DC}, b, V, idx...) =
     c_phase_angle_diff_polar(b, V.va[b.f_bus, idx...], V.va[b.t_bus, idx...])
 @inline c_angle(::Rect, b, V, idx...) =
     c_phase_angle_diff_rect(b, V.vr[b.f_bus, idx...], V.vr[b.t_bus, idx...],
         V.vim[b.f_bus, idx...], V.vim[b.t_bus, idx...])
+# SOC: angle differences enforced through wr/wi variable bounds
+@inline c_angle(::SOC, b, V, idx...) =
+    c_phase_angle_diff_w(V.wr[b.i, idx...], V.wi[b.i, idx...])
 
 @inline c_bal_p(::Polar, b, V, idx...) = c_active_power_balance_demand_polar(b, V.vm[b.i, idx...])
 @inline c_bal_p(::Rect, b, V, idx...) =
@@ -250,9 +295,11 @@ end
 # The DC active balance takes no voltage; `V` and the index tail are carried for
 # uniformity with the other formulations.
 @inline c_bal_p(::DC, b, V, idx...) = c_active_power_balance_dc(b)
+@inline c_bal_p(::SOC, b, V, idx...) = c_active_power_balance_demand_w(b, V.w[b.i, idx...])
 @inline c_bal_q(::Polar, b, V, idx...) = c_reactive_power_balance_demand_polar(b, V.vm[b.i, idx...])
 @inline c_bal_q(::Rect, b, V, idx...) =
     c_reactive_power_balance_demand_rect(b, V.vr[b.i, idx...], V.vim[b.i, idx...])
+@inline c_bal_q(::SOC, b, V, idx...) = c_reactive_power_balance_demand_w(b, V.w[b.i, idx...])
 
 # The DC branch flow. `bs` is passed rather than read off `br` so a replicated
 # model can hand in a MASKED susceptance and so express a line outage; see
@@ -282,9 +329,19 @@ end
 @inline ac_flow(::Rect, ::Val{:fr}, b, F, V, idx...) =
     c_from_reactive_power_flow_rect(b, F.q[b.t_idx, idx...], V.vr[b.f_bus, idx...], V.vr[b.t_bus, idx...], V.vim[b.f_bus, idx...], V.vim[b.t_bus, idx...])
 
+# W-space formulation (SOC)
+@inline ac_flow(::SOC, ::Val{:ta}, b, F, V, idx...) =
+    c_to_active_power_flow_w(b, F.p[b.f_idx, idx...], V.w[b.f_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
+@inline ac_flow(::SOC, ::Val{:tr}, b, F, V, idx...) =
+    c_to_reactive_power_flow_w(b, F.q[b.f_idx, idx...], V.w[b.f_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
+@inline ac_flow(::SOC, ::Val{:fa}, b, F, V, idx...) =
+    c_from_active_power_flow_w(b, F.p[b.t_idx, idx...], V.w[b.t_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
+@inline ac_flow(::SOC, ::Val{:fr}, b, F, V, idx...) =
+    c_from_reactive_power_flow_w(b, F.q[b.t_idx, idx...], V.w[b.t_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
+
 # ── constraint groups ───────────────────────────────────────────────────────
 
-function add_flow_constraints!(core, form::Union{Polar,Rect}, d, V, F)
+function add_flow_constraints!(core, form::Union{Polar,Rect,SOC}, d, V, F)
     @add_con(core, c_to_active_power_flow, ac_flow(form, :ta, b, F, V) for b in d.branch)
     @add_con(core, c_to_reactive_power_flow, ac_flow(form, :tr, b, F, V) for b in d.branch)
     @add_con(core, c_from_active_power_flow, ac_flow(form, :fa, b, F, V) for b in d.branch)
@@ -298,7 +355,7 @@ function add_flow_constraints!(core, form::Union{Polar,Rect}, d, V, F)
     )
 end
 
-function add_balance!(core, form::Union{Polar,Rect}, d, V, G, F)
+function add_balance!(core, form::Union{Polar,Rect,SOC}, d, V, G, F)
     @add_con(core, c_active_power_balance, c_bal_p(form, b, V) for b in d.bus)
     @add_con(core, c_reactive_power_balance, c_bal_q(form, b, V) for b in d.bus)
     @add_con!(core, c_active_power_balance, a.bus => F.p[a.i] for a in d.arc)
@@ -325,6 +382,19 @@ function add_extras!(core, ::Rect, d, V, F)
         c_voltage_magnitude_rect(V.vr[b.i], V.vim[b.i]) for b in d.bus;
         lcon = d.vmin2, ucon = d.vmax2)
     return core, (; c_from_thermal_limit, c_to_thermal_limit, c_voltage_magnitude)
+end
+
+function add_extras!(core, ::SOC, d, V, F)
+    @add_con(core, c_from_thermal_limit,
+        c_soc_thermal_limit(V.w[b.f_bus], F.p[b.f_idx], F.q[b.f_idx], b.rate_a) for b in d.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_to_thermal_limit,
+        c_soc_thermal_limit(V.w[b.t_bus], F.p[b.t_idx], F.q[b.t_idx], b.rate_a) for b in d.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_voltage_product,
+        c_soc_voltage_product(V.w[b.f_bus], V.w[b.t_bus], V.wr[b.i], V.wi[b.i]) for b in d.branch;
+        lcon = 0)
+    return core, (; c_from_thermal_limit, c_to_thermal_limit, c_voltage_product)
 end
 
 # ── the spine ───────────────────────────────────────────────────────────────
