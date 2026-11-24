@@ -60,6 +60,10 @@ function c_ref_angle_rect(vr, vim)
     return atan(vim/vr)
 end
 
+function c_ref_angle_w(w)
+    return 0.0
+end
+
 function c_to_active_power_flow_rect(b, p_f, vr_f, vr_t, vim_f, vim_t)
     return p_f - b.c5 * (vr_f^2+vim_f^2) -
     b.c3 * (vr_f*vr_t + vim_f*vim_t) -
@@ -232,14 +236,21 @@ function c_soc_thermal_limit(w, p, q, rating)
     return p^2 + q^2 - w * rating^2
 end
 
-# W-space angle difference constraint
-# For SOC formulation, the angle difference θ_i - θ_j is implicit in wr/wi.
-# Since tan(θ_i - θ_j) = wi / wr, we can constrain the angle difference through:
-# tan(angmin) * wr <= wi <= tan(angmax) * wr  (when wr > 0)
-# For the general case, this is handled through the wr/wi variable bounds computed
-# from voltage and angle limits. This function returns zero as a placeholder since
-# the constraint is enforced through variable bounds in opf_args.
+# W-space angle difference constraint placeholder (not used in optimization)
+# The actual angle constraints are enforced through c_soc_angle_upper and c_soc_angle_lower
 function c_phase_angle_diff_w(wr, wi)
-    return zero(typeof(wr))
+    return 0.0
+end
+
+# SOC angle difference constraints
+# Since tan(θ_i - θ_j) = wi / wr, we enforce angle limits through:
+# wi <= tan(angmax) * wr  (upper bound on angle difference)
+function c_soc_angle_upper(b, wr, wi)
+    return wi - tan(b.angmax) * wr
+end
+
+# wi >= tan(angmin) * wr  (lower bound on angle difference)
+function c_soc_angle_lower(b, wr, wi)
+    return wi - tan(b.angmin) * wr
 end
 

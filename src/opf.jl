@@ -142,6 +142,7 @@ function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
         # The thermal limits are one-sided; the bound array used to be built
         # with `fill!(similar(...), -Inf)` against a length only known later.
         branch_ninf = fill(T(-Inf), nbranch),
+        branch_pinf = fill(T(Inf), nbranch),
         # Resolved against the FULL parse, so `start = (vm = d -> d.vm0,)`
         # still reaches a field the model itself never sees.
         va_start = opf_start(_resolve_start(s.va, p), nbus, T),
@@ -166,23 +167,12 @@ function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
                     opf_start(_resolve_start(s.vm, p), nbus, T)[br.t_bus] *
                     sin(opf_start(_resolve_start(s.va, p), nbus, T)[br.f_bus] -
                         opf_start(_resolve_start(s.va, p), nbus, T)[br.t_bus]) for br in p.branch],
-        # Voltage product bounds using precise angle limits
-        wr_min = [let c_min = min(cos(p.angmin[i]), cos(p.angmax[i]))
-                      c_min >= 0 ? p.vmin[br.f_bus] * p.vmin[br.t_bus] * c_min :
-                                   p.vmax[br.f_bus] * p.vmax[br.t_bus] * c_min
-                  end for (i, br) in enumerate(p.branch)],
-        wr_max = [let c_max = max(cos(p.angmin[i]), cos(p.angmax[i]))
-                      c_max >= 0 ? p.vmax[br.f_bus] * p.vmax[br.t_bus] * c_max :
-                                   p.vmin[br.f_bus] * p.vmin[br.t_bus] * c_max
-                  end for (i, br) in enumerate(p.branch)],
-        wi_min = [let s_min = min(sin(p.angmin[i]), sin(p.angmax[i]))
-                      s_min >= 0 ? p.vmin[br.f_bus] * p.vmin[br.t_bus] * s_min :
-                                   p.vmax[br.f_bus] * p.vmax[br.t_bus] * s_min
-                  end for (i, br) in enumerate(p.branch)],
-        wi_max = [let s_max = max(sin(p.angmin[i]), sin(p.angmax[i]))
-                      s_max >= 0 ? p.vmax[br.f_bus] * p.vmax[br.t_bus] * s_max :
-                                   p.vmin[br.f_bus] * p.vmin[br.t_bus] * s_max
-                  end for (i, br) in enumerate(p.branch)],
+        # Relaxed bounds on wr and wi based only on voltage magnitudes
+        # Actual angle constraints will be enforced through explicit constraints
+        wr_min = [-p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
+        wr_max = [p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
+        wi_min = [-p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
+        wi_max = [p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
     )
 
     return (convert_data(data, backend),)
@@ -278,7 +268,7 @@ end
 @inline c_ref(::Union{Polar,DC}, V, i, idx...) = c_ref_angle_polar(V.va[i, idx...])
 @inline c_ref(::Rect, V, i, idx...) = c_ref_angle_rect(V.vr[i, idx...], V.vim[i, idx...])
 # SOC: no explicit angle variables, reference is implicit in W-space
-@inline c_ref(::SOC, V, i, idx...) = zero(eltype(V.w))
+@inline c_ref(::SOC, V, i, idx...) = c_ref_angle_w(V.w[i, idx...])
 
 @inline c_angle(::Union{Polar,DC}, b, V, idx...) =
     c_phase_angle_diff_polar(b, V.va[b.f_bus, idx...], V.va[b.t_bus, idx...])
@@ -385,16 +375,27 @@ function add_extras!(core, ::Rect, d, V, F)
 end
 
 function add_extras!(core, ::SOC, d, V, F)
+    # Thermal limits: p^2 + q^2 - w * rating^2 <= 0
     @add_con(core, c_from_thermal_limit,
         c_soc_thermal_limit(V.w[b.f_bus], F.p[b.f_idx], F.q[b.f_idx], b.rate_a) for b in d.branch;
         lcon = d.branch_ninf)
     @add_con(core, c_to_thermal_limit,
         c_soc_thermal_limit(V.w[b.t_bus], F.p[b.t_idx], F.q[b.t_idx], b.rate_a) for b in d.branch;
         lcon = d.branch_ninf)
+    # Voltage product constraint: w_i * w_j - wr^2 - wi^2 >= 0
     @add_con(core, c_voltage_product,
         c_soc_voltage_product(V.w[b.f_bus], V.w[b.t_bus], V.wr[b.i], V.wi[b.i]) for b in d.branch;
-        lcon = 0)
-    return core, (; c_from_thermal_limit, c_to_thermal_limit, c_voltage_product)
+        ucon = d.branch_pinf)
+    # Angle difference constraints: s(angmin) * wr <= wi <= tan(angmax) * wr
+    # Upper: wi - tan(angmax) * wr <= 0
+    @add_con(core, c_angle_upper,
+        c_soc_angle_upper(b, V.wr[b.i], V.wi[b.i]) for b in d.branch;
+        lcon = d.branch_ninf)
+    # Lower: wi - tan(angmin) * wr >= 0
+    @add_con(core, c_angle_lower,
+        c_soc_angle_lower(b, V.wr[b.i], V.wi[b.i]) for b in d.branch;
+        ucon = d.branch_pinf)
+    return core, (; c_from_thermal_limit, c_to_thermal_limit, c_voltage_product, c_angle_upper, c_angle_lower)
 end
 
 # ── the spine ───────────────────────────────────────────────────────────────
