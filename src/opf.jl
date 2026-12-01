@@ -375,18 +375,23 @@ function add_extras!(core, ::Rect, d, V, F)
 end
 
 function add_extras!(core, ::SOC, d, V, F)
+    println("test1")
     # Thermal limits: p^2 + q^2 - w * rating^2 <= 0
-    @add_con(core, c_from_thermal_limit,
+    #=@add_con(core, c_from_thermal_limit,
         c_soc_thermal_limit(V.w[b.f_bus], F.p[b.f_idx], F.q[b.f_idx], b.rate_a) for b in d.branch;
         lcon = d.branch_ninf)
     @add_con(core, c_to_thermal_limit,
         c_soc_thermal_limit(V.w[b.t_bus], F.p[b.t_idx], F.q[b.t_idx], b.rate_a) for b in d.branch;
-        lcon = d.branch_ninf)
+        lcon = d.branch_ninf)=#
+    @add_con(core, c_from_thermal_limit,
+        c_thermal_limit(b, F.p[b.f_idx], F.q[b.f_idx]) for b in d.branch; lcon = d.branch_ninf)
+    @add_con(core, c_to_thermal_limit,
+        c_thermal_limit(b, F.p[b.t_idx], F.q[b.t_idx]) for b in d.branch; lcon = d.branch_ninf)
     # Voltage product constraint: w_i * w_j - wr^2 - wi^2 >= 0
     @add_con(core, c_voltage_product,
         c_soc_voltage_product(V.w[b.f_bus], V.w[b.t_bus], V.wr[b.i], V.wi[b.i]) for b in d.branch;
         ucon = d.branch_pinf)
-    # Angle difference constraints: s(angmin) * wr <= wi <= tan(angmax) * wr
+    # Angle difference constraints: tan(angmin) * wr <= wi <= tan(angmax) * wr
     # Upper: wi - tan(angmax) * wr <= 0
     @add_con(core, c_angle_upper,
         c_soc_angle_upper(b, V.wr[b.i], V.wi[b.i]) for b in d.branch;

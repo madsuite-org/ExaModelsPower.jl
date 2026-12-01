@@ -230,11 +230,6 @@ function c_soc_voltage_product(w_i, w_j, wr_ij, wi_ij)
     return w_i * w_j - wr_ij^2 - wi_ij^2
 end
 
-# SOC thermal limit: p^2 + q^2 <= w * rating^2
-# This is the rotated second-order cone form: ||[2*p, 2*q]||_2 <= w * rating^2
-function c_soc_thermal_limit(w, p, q, rating)
-    return p^2 + q^2 - w * rating^2
-end
 
 # W-space angle difference constraint placeholder (not used in optimization)
 # The actual angle constraints are enforced through c_soc_angle_upper and c_soc_angle_lower
