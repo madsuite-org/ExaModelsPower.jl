@@ -84,6 +84,11 @@ scopf_recipe_contingencies = [
 static_forms = [("rect", Rect(), ACRPowerModel, test_rect_voltage),
                 ("polar", Polar(), ACPPowerModel, test_polar_voltage)]
 
+# Not in `static_forms`: that solve compares generator set points and voltages
+# with ACR/ACP, which a relaxation need not match, and SOC has no `va`/`vm`.
+# Their solves are `test_relaxations`.
+relaxation_forms = [("soc", SOC()), ("qc", QC())]
+
 mp_forms = [("rect", Rect()), ("polar", Polar())]
 
 function example_func(d, srating)
@@ -186,6 +191,22 @@ function runtests()
                 end
             end
 
+            # The convex relaxations: the same recipe and handle guarantees as
+            # the AC forms, and their solves, which are backend-free.
+            for (filename, case, _) in test_cases
+                for (form_str, form) in relaxation_forms
+                    @testset "$case, recipe == eager, $form_str" begin
+                        test_recipe_equivalence(filename, form)
+                    end
+                    @testset "$case, solution handles, $form_str" begin
+                        test_solution_handles(filename, form)
+                    end
+                end
+                @testset "$case, SOC and QC vs PowerModels" begin
+                    test_relaxations(filename)
+                end
+            end
+
         end
 
         # Once for the whole suite, not once per case and formulation:
@@ -229,6 +250,15 @@ function runtests()
                             test_voltage(result64, result_pm, va64, vm64)
                         end
                     end
+                end
+            end
+
+            # The convex relaxations, on every backend; solved once, above.
+            for (filename, case, _) in test_cases, (form_str, form) in relaxation_forms
+                @testset "$case, static, $backend, $form_str" begin
+                    m32, _, _ = ac_opf_model(filename; T = Float32, backend = backend, form = form)
+                    m64, _, _ = ac_opf_model(filename; T = Float64, backend = backend, form = form)
+                    test_callbacks(m32, m64, backend)
                 end
             end
 

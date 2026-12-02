@@ -108,6 +108,10 @@ function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
     s = merge(_default_start(T), NamedTuple(start))
     bus, gen, arc, branch = p.bus, p.gen, p.arc, p.branch
     nbus, ngen, narc, nbranch = length(bus), length(gen), length(arc), length(branch)
+    # Materialized once: the W-space and QC starts below read them per branch,
+    # and re-resolving them inside those comprehensions made this O(nbus·nbranch).
+    va_s = opf_start(_resolve_start(s.va, p), nbus, T)
+    vm_s = opf_start(_resolve_start(s.vm, p), nbus, T)
 
     # EXACTLY the fields the model bodies read, and no more. `map` over a
     # NamedTuple — which is what `convert_data` is — stays inferable up to 31
@@ -145,8 +149,8 @@ function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
         branch_pinf = fill(T(Inf), nbranch),
         # Resolved against the FULL parse, so `start = (vm = d -> d.vm0,)`
         # still reaches a field the model itself never sees.
-        va_start = opf_start(_resolve_start(s.va, p), nbus, T),
-        vm_start = opf_start(_resolve_start(s.vm, p), nbus, T),
+        va_start = va_s,
+        vm_start = vm_s,
         vr_start = opf_start(_resolve_start(s.vr, p), nbus, T),
         vim_start = opf_start(_resolve_start(s.vim, p), nbus, T),
         pg_start = opf_start(_resolve_start(s.pg, p), ngen, T),
@@ -159,23 +163,114 @@ function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
         # Bus pairs: for each branch, store (from_bus, to_bus) tuple
         buspairs = [(br.f_bus, br.t_bus) for br in p.branch],
         # Starting points for voltage products
-        wr_start = [opf_start(_resolve_start(s.vm, p), nbus, T)[br.f_bus] *
-                    opf_start(_resolve_start(s.vm, p), nbus, T)[br.t_bus] *
-                    cos(opf_start(_resolve_start(s.va, p), nbus, T)[br.f_bus] -
-                        opf_start(_resolve_start(s.va, p), nbus, T)[br.t_bus]) for br in p.branch],
-        wi_start = [opf_start(_resolve_start(s.vm, p), nbus, T)[br.f_bus] *
-                    opf_start(_resolve_start(s.vm, p), nbus, T)[br.t_bus] *
-                    sin(opf_start(_resolve_start(s.va, p), nbus, T)[br.f_bus] -
-                        opf_start(_resolve_start(s.va, p), nbus, T)[br.t_bus]) for br in p.branch],
+        wr_start = [vm_s[br.f_bus] * vm_s[br.t_bus] *
+                    cos(va_s[br.f_bus] - va_s[br.t_bus]) for br in p.branch],
+        wi_start = [vm_s[br.f_bus] * vm_s[br.t_bus] *
+                    sin(va_s[br.f_bus] - va_s[br.t_bus]) for br in p.branch],
         # Relaxed bounds on wr and wi based only on voltage magnitudes
         # Actual angle constraints will be enforced through explicit constraints
         wr_min = [-p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
         wr_max = [p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
         wi_min = [-p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
         wi_max = [p.vmax[br.f_bus] * p.vmax[br.t_bus] for br in p.branch],
+        # QC envelope data, grouped (as `mpopf_args` groups its `rep`) rather
+        # than adding a dozen more fields to the top level.
+        qc = _qc_args(p, vm_s, va_s, T),
     )
 
     return (convert_data(data, backend),)
+end
+
+# ── QC envelope data ────────────────────────────────────────────────────────
+#
+# The QC relaxation's envelopes are built from the bounds of the terms they
+# relax — v_i v_j, cos(θ_i − θ_j), sin(θ_i − θ_j) — and the sine envelope
+# changes shape with the sign of the angle bounds. A placeholder has no `if`,
+# and a constraint body cannot index one data array by another
+# (`vmin[b.f_bus]`), so every coefficient is computed here, one row per branch,
+# and the model reads them as data.
+
+function _qc_args(p, vm_s, va_s, ::Type{T}) where {T}
+    rows = [_qc_branch(br, p.bus[br.f_bus], p.bus[br.t_bus], T) for br in p.branch]
+    nbus = length(p.bus)
+    return (;
+        branch = rows,
+        # Variable bounds have to be arrays, so the per-row values are
+        # gathered once more.
+        vv_min = [k.vv_min for k in rows], vv_max = [k.vv_max for k in rows],
+        cs_min = [k.cs_min for k in rows], cs_max = [k.cs_max for k in rows],
+        si_min = [k.si_min for k in rows], si_max = [k.si_max for k in rows],
+        ccm_min = zeros(T, length(rows)), ccm_max = [k.ccm_max for k in rows],
+        vv_start = [vm_s[br.f_bus] * vm_s[br.t_bus] for br in p.branch],
+        cs_start = [cos(va_s[br.f_bus] - va_s[br.t_bus]) for br in p.branch],
+        si_start = [sin(va_s[br.f_bus] - va_s[br.t_bus]) for br in p.branch],
+        # T-CONV is two one-sided rows per bus.
+        bus_ninf = fill(T(-Inf), nbus),
+        bus_pinf = fill(T(Inf), nbus),
+    )
+end
+
+function _qc_branch(br, fr, to, ::Type{T}) where {T}
+    # The envelopes are derived for |θ_i − θ_j| ≤ π/2 (the paper's (10)), where
+    # cos and sin are the monotone and concave/convex pieces the formulas below
+    # rely on. Wider limits (MATPOWER's ±360° "unconstrained") are clamped to
+    # that range, so for QC they act as ±90°.
+    tl = max(br.angmin, -T(pi) / 2)
+    tu = min(br.angmax, T(pi) / 2)
+    tm = max(abs(tl), abs(tu))
+    h = tm / 2
+
+    # ⟨cos⟩^C: cs ≤ 1 − k θ² with k = (1 − cos θᵐ)/(θᵐ)², and cs ≥ the chord
+    # through (θˡ, cos θˡ), (θᵘ, cos θᵘ) — cos is concave on [−π/2, π/2], so
+    # the chord is its tightest linear under-estimator there. For the paper's
+    # symmetric bounds the chord is flat (cos_a = 0, cos_b = cos θˡ = cos θᵘ)
+    # and this is its cs ≥ cos(θ^Δ); asymmetric bounds get the tighter chord.
+    # k → 1/2 and the chord → the tangent as the interval shrinks to a point.
+    cos_k = iszero(tm) ? T(1 // 2) : (1 - cos(tm)) / tm^2
+    cos_a = tl == tu ? -sin(tl) : (cos(tl) - cos(tu)) / (tl - tu)
+    cos_b = cos(tl) - cos_a * tl
+
+    # ⟨sin⟩^S: tangents at ±θᵐ/2, the paper's (S-CONV) for symmetric bounds.
+    # When the interval lies on one side of zero, the side where sin is
+    # concave (θ ≥ 0) or convex (θ ≤ 0) is bounded by the chord instead — the
+    # general form of the paper's reference [4], as PowerModels'
+    # `relaxation_sin` has it.
+    sec_a = tl == tu ? cos(tl) : (sin(tl) - sin(tu)) / (tl - tu)
+    sec_b = sin(tl) - sec_a * tl
+    sin_ua, sin_ub = cos(h), sin(h) - h * cos(h)
+    sin_la, sin_lb = cos(h), h * cos(h) - sin(h)
+    if tu <= 0
+        sin_ua, sin_ub = sec_a, sec_b
+    elseif tl >= 0
+        sin_la, sin_lb = sec_a, sec_b
+    end
+
+    # Ranges of the lifted terms over the same box.
+    cs_min = tl >= 0 ? cos(tu) : tu <= 0 ? cos(tl) : min(cos(tl), cos(tu))
+    cs_max = tl >= 0 ? cos(tl) : tu <= 0 ? cos(tu) : one(T)
+
+    # Series admittance |Y|² and the complex tap, for the current magnitude.
+    # Zero impedance gives Y = 0, as `ExaPowerIO` does for c1…c8; `tap` is
+    # already 1 where the case file has 0.
+    z2 = br.br_r^2 + br.br_x^2
+    ym2 = iszero(z2) ? zero(T) : inv(z2)
+    tr, ti = br.tap * cos(br.shift), br.tap * sin(br.shift)
+    ttm = tr^2 + ti^2
+
+    # l_ij is the current behind the tap, so (36) at equality is
+    # l = |S_ij|² |T|² / W_ii; the thermal limit and vmin bound it above. Not
+    # implied by the other rows, and through (40) it acts as a current limit
+    # on the W variables, which SOC has no counterpart of.
+    ccm_max = br.rate_a^2 * ttm / fr.vmin^2
+
+    return (;
+        i = br.i, f_bus = br.f_bus, t_bus = br.t_bus, f_idx = br.f_idx,
+        vf_min = fr.vmin, vf_max = fr.vmax, vt_min = to.vmin, vt_max = to.vmax,
+        vv_min = fr.vmin * to.vmin, vv_max = fr.vmax * to.vmax,
+        cs_min, cs_max, si_min = sin(tl), si_max = sin(tu), ccm_max,
+        cos_k, cos_a, cos_b, sin_ua, sin_ub, sin_la, sin_lb,
+        ym2, tr, ti, ttm, g_fr = br.g_fr, b_fr = br.b_fr,
+    )
 end
 
 # ── One body, three formulations ─────────────────────────────────────────────
@@ -217,6 +312,15 @@ struct DC <: OPFForm end
 "Second-Order Cone relaxation: W-space variables `w`, `wr`, `wi` with SOC constraints."
 struct SOC <: OPFForm end
 
+"""
+Quadratic Convex (QC) relaxation — Coffrin, Hijazi & Van Hentenryck (2016),
+Model 5 (C-QC). The SOC's W-space variables plus polar `va`, `vm`, linked to
+them by convex envelopes, with the lifted terms `vv` (v_i v_j), `cs`
+(cos(θ_i − θ_j)), `si` (sin(θ_i − θ_j)) and `ccm` (the current magnitude
+squared, the paper's l_ij).
+"""
+struct QC <: OPFForm end
+
 
 
 # ── variables ────────────────────────────────────────────────────────────────
@@ -240,13 +344,28 @@ function add_voltage!(core, ::SOC, d)
     return core, (; w, wr, wi)
 end
 
-function add_generation!(core, ::Union{Polar,Rect,SOC}, d)
+# The lifted terms are per branch, like `wr`/`wi`, and carry the bounds the
+# outer McCormick planes are built from.
+function add_voltage!(core, ::QC, d)
+    @add_var(core, va, length(d.bus); start = d.va_start)
+    @add_var(core, vm, length(d.bus); start = d.vm_start, lvar = d.vmin, uvar = d.vmax)
+    @add_var(core, w, length(d.bus); start = d.w_start, lvar = d.vmin2, uvar = d.vmax2)
+    @add_var(core, wr, length(d.branch); start = d.wr_start, lvar = d.wr_min, uvar = d.wr_max)
+    @add_var(core, wi, length(d.branch); start = d.wi_start, lvar = d.wi_min, uvar = d.wi_max)
+    @add_var(core, vv, length(d.branch); start = d.qc.vv_start, lvar = d.qc.vv_min, uvar = d.qc.vv_max)
+    @add_var(core, cs, length(d.branch); start = d.qc.cs_start, lvar = d.qc.cs_min, uvar = d.qc.cs_max)
+    @add_var(core, si, length(d.branch); start = d.qc.si_start, lvar = d.qc.si_min, uvar = d.qc.si_max)
+    @add_var(core, ccm, length(d.branch); lvar = d.qc.ccm_min, uvar = d.qc.ccm_max)
+    return core, (; va, vm, w, wr, wi, vv, cs, si, ccm)
+end
+
+function add_generation!(core, ::Union{Polar,Rect,SOC,QC}, d)
     @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
     @add_var(core, qg, length(d.gen); start = d.qg_start, lvar = d.qmin, uvar = d.qmax)
     return core, (; pg, qg)
 end
 
-function add_flows!(core, ::Union{Polar,Rect,SOC}, d)
+function add_flows!(core, ::Union{Polar,Rect,SOC,QC}, d)
     @add_var(core, p, length(d.arc); start = d.p_start, lvar = -d.rate_a, uvar = d.rate_a)
     @add_var(core, q, length(d.arc); start = d.q_start, lvar = -d.rate_a, uvar = d.rate_a)
     return core, (; p, q)
@@ -265,12 +384,13 @@ end
 # the traced expression is identical to the hand-written index — `V.va[i]` when
 # the tail is empty, `V.va[i, t]` when it is `(t,)`.
 
-@inline c_ref(::Union{Polar,DC}, V, i, idx...) = c_ref_angle_polar(V.va[i, idx...])
+# QC carries polar angles, so its reference and angle-difference rows are Polar's.
+@inline c_ref(::Union{Polar,DC,QC}, V, i, idx...) = c_ref_angle_polar(V.va[i, idx...])
 @inline c_ref(::Rect, V, i, idx...) = c_ref_angle_rect(V.vr[i, idx...], V.vim[i, idx...])
 # SOC: no explicit angle variables, reference is implicit in W-space
 @inline c_ref(::SOC, V, i, idx...) = c_ref_angle_w(V.w[i, idx...])
 
-@inline c_angle(::Union{Polar,DC}, b, V, idx...) =
+@inline c_angle(::Union{Polar,DC,QC}, b, V, idx...) =
     c_phase_angle_diff_polar(b, V.va[b.f_bus, idx...], V.va[b.t_bus, idx...])
 @inline c_angle(::Rect, b, V, idx...) =
     c_phase_angle_diff_rect(b, V.vr[b.f_bus, idx...], V.vr[b.t_bus, idx...],
@@ -285,11 +405,11 @@ end
 # The DC active balance takes no voltage; `V` and the index tail are carried for
 # uniformity with the other formulations.
 @inline c_bal_p(::DC, b, V, idx...) = c_active_power_balance_dc(b)
-@inline c_bal_p(::SOC, b, V, idx...) = c_active_power_balance_demand_w(b, V.w[b.i, idx...])
+@inline c_bal_p(::Union{SOC,QC}, b, V, idx...) = c_active_power_balance_demand_w(b, V.w[b.i, idx...])
 @inline c_bal_q(::Polar, b, V, idx...) = c_reactive_power_balance_demand_polar(b, V.vm[b.i, idx...])
 @inline c_bal_q(::Rect, b, V, idx...) =
     c_reactive_power_balance_demand_rect(b, V.vr[b.i, idx...], V.vim[b.i, idx...])
-@inline c_bal_q(::SOC, b, V, idx...) = c_reactive_power_balance_demand_w(b, V.w[b.i, idx...])
+@inline c_bal_q(::Union{SOC,QC}, b, V, idx...) = c_reactive_power_balance_demand_w(b, V.w[b.i, idx...])
 
 # The DC branch flow. `bs` is passed rather than read off `br` so a replicated
 # model can hand in a MASKED susceptance and so express a line outage; see
@@ -319,19 +439,19 @@ end
 @inline ac_flow(::Rect, ::Val{:fr}, b, F, V, idx...) =
     c_from_reactive_power_flow_rect(b, F.q[b.t_idx, idx...], V.vr[b.f_bus, idx...], V.vr[b.t_bus, idx...], V.vim[b.f_bus, idx...], V.vim[b.t_bus, idx...])
 
-# W-space formulation (SOC)
-@inline ac_flow(::SOC, ::Val{:ta}, b, F, V, idx...) =
+# W-space formulation (SOC, QC)
+@inline ac_flow(::Union{SOC,QC}, ::Val{:ta}, b, F, V, idx...) =
     c_to_active_power_flow_w(b, F.p[b.f_idx, idx...], V.w[b.f_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
-@inline ac_flow(::SOC, ::Val{:tr}, b, F, V, idx...) =
+@inline ac_flow(::Union{SOC,QC}, ::Val{:tr}, b, F, V, idx...) =
     c_to_reactive_power_flow_w(b, F.q[b.f_idx, idx...], V.w[b.f_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
-@inline ac_flow(::SOC, ::Val{:fa}, b, F, V, idx...) =
+@inline ac_flow(::Union{SOC,QC}, ::Val{:fa}, b, F, V, idx...) =
     c_from_active_power_flow_w(b, F.p[b.t_idx, idx...], V.w[b.t_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
-@inline ac_flow(::SOC, ::Val{:fr}, b, F, V, idx...) =
+@inline ac_flow(::Union{SOC,QC}, ::Val{:fr}, b, F, V, idx...) =
     c_from_reactive_power_flow_w(b, F.q[b.t_idx, idx...], V.w[b.t_bus, idx...], V.wr[b.i, idx...], V.wi[b.i, idx...])
 
 # ── constraint groups ───────────────────────────────────────────────────────
 
-function add_flow_constraints!(core, form::Union{Polar,Rect,SOC}, d, V, F)
+function add_flow_constraints!(core, form::Union{Polar,Rect,SOC,QC}, d, V, F)
     @add_con(core, c_to_active_power_flow, ac_flow(form, :ta, b, F, V) for b in d.branch)
     @add_con(core, c_to_reactive_power_flow, ac_flow(form, :tr, b, F, V) for b in d.branch)
     @add_con(core, c_from_active_power_flow, ac_flow(form, :fa, b, F, V) for b in d.branch)
@@ -345,7 +465,7 @@ function add_flow_constraints!(core, form::Union{Polar,Rect,SOC}, d, V, F)
     )
 end
 
-function add_balance!(core, form::Union{Polar,Rect,SOC}, d, V, G, F)
+function add_balance!(core, form::Union{Polar,Rect,SOC,QC}, d, V, G, F)
     @add_con(core, c_active_power_balance, c_bal_p(form, b, V) for b in d.bus)
     @add_con(core, c_reactive_power_balance, c_bal_q(form, b, V) for b in d.bus)
     @add_con!(core, c_active_power_balance, a.bus => F.p[a.i] for a in d.arc)
@@ -375,14 +495,6 @@ function add_extras!(core, ::Rect, d, V, F)
 end
 
 function add_extras!(core, ::SOC, d, V, F)
-    println("test1")
-    # Thermal limits: p^2 + q^2 - w * rating^2 <= 0
-    #=@add_con(core, c_from_thermal_limit,
-        c_soc_thermal_limit(V.w[b.f_bus], F.p[b.f_idx], F.q[b.f_idx], b.rate_a) for b in d.branch;
-        lcon = d.branch_ninf)
-    @add_con(core, c_to_thermal_limit,
-        c_soc_thermal_limit(V.w[b.t_bus], F.p[b.t_idx], F.q[b.t_idx], b.rate_a) for b in d.branch;
-        lcon = d.branch_ninf)=#
     @add_con(core, c_from_thermal_limit,
         c_thermal_limit(b, F.p[b.f_idx], F.q[b.f_idx]) for b in d.branch; lcon = d.branch_ninf)
     @add_con(core, c_to_thermal_limit,
@@ -401,6 +513,107 @@ function add_extras!(core, ::SOC, d, V, F)
         c_soc_angle_lower(b, V.wr[b.i], V.wi[b.i]) for b in d.branch;
         ucon = d.branch_pinf)
     return core, (; c_from_thermal_limit, c_to_thermal_limit, c_voltage_product, c_angle_upper, c_angle_lower)
+end
+
+# Model 5's rows beyond the shared spine, in the paper's order. Every
+# `c_mccormick` group is four blocks named by the corner its plane passes
+# through — (x bound, y bound), `l`ower or `u`pper — so `_ll`/`_uu` bound the
+# product from below and `_lu`/`_ul` from above.
+function add_extras!(core, ::QC, d, V, F)
+    q = d.qc
+    # (16h) |S_ij| ≤ s^u, both ends
+    @add_con(core, c_from_thermal_limit,
+        c_thermal_limit(b, F.p[b.f_idx], F.q[b.f_idx]) for b in d.branch; lcon = d.branch_ninf)
+    @add_con(core, c_to_thermal_limit,
+        c_thermal_limit(b, F.p[b.t_idx], F.q[b.t_idx]) for b in d.branch; lcon = d.branch_ninf)
+    # (16i) tan(θˡ) Re(W_ij) ≤ Im(W_ij) ≤ tan(θᵘ) Re(W_ij)
+    @add_con(core, c_angle_upper,
+        c_soc_angle_upper(b, V.wr[b.i], V.wi[b.i]) for b in d.branch; lcon = d.branch_ninf)
+    @add_con(core, c_angle_lower,
+        c_soc_angle_lower(b, V.wr[b.i], V.wi[b.i]) for b in d.branch; ucon = d.branch_pinf)
+
+    # (22a) W_ii = ⟨v_i²⟩^T
+    @add_con(core, c_w_sqr,
+        c_qc_sqr(V.w[b.i], V.vm[b.i]) for b in d.bus; ucon = q.bus_pinf)
+    @add_con(core, c_w_sqr_secant,
+        c_qc_sqr_secant(b, V.w[b.i], V.vm[b.i]) for b in d.bus; lcon = q.bus_ninf)
+
+    # ⟨v_i v_j⟩^M — the inner product of (22b)–(22c)
+    @add_con(core, c_vv_mccormick_ll,
+        c_mccormick(k.vf_min, k.vt_min, V.vm[k.f_bus], V.vm[k.t_bus], V.vv[k.i]) for k in q.branch;
+        ucon = d.branch_pinf)
+    @add_con(core, c_vv_mccormick_uu,
+        c_mccormick(k.vf_max, k.vt_max, V.vm[k.f_bus], V.vm[k.t_bus], V.vv[k.i]) for k in q.branch;
+        ucon = d.branch_pinf)
+    @add_con(core, c_vv_mccormick_lu,
+        c_mccormick(k.vf_min, k.vt_max, V.vm[k.f_bus], V.vm[k.t_bus], V.vv[k.i]) for k in q.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_vv_mccormick_ul,
+        c_mccormick(k.vf_max, k.vt_min, V.vm[k.f_bus], V.vm[k.t_bus], V.vv[k.i]) for k in q.branch;
+        lcon = d.branch_ninf)
+
+    # ⟨cos(θ_i − θ_j)⟩^C
+    @add_con(core, c_cos_upper,
+        c_qc_cos_upper(k, V.cs[k.i], V.va[k.f_bus], V.va[k.t_bus]) for k in q.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_cos_lower,
+        c_qc_cos_lower(k, V.cs[k.i], V.va[k.f_bus], V.va[k.t_bus]) for k in q.branch;
+        ucon = d.branch_pinf)
+
+    # ⟨sin(θ_i − θ_j)⟩^S
+    @add_con(core, c_sin_upper,
+        c_qc_sin_upper(k, V.si[k.i], V.va[k.f_bus], V.va[k.t_bus]) for k in q.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_sin_lower,
+        c_qc_sin_lower(k, V.si[k.i], V.va[k.f_bus], V.va[k.t_bus]) for k in q.branch;
+        ucon = d.branch_pinf)
+
+    # (22b) Re(W_ij) = ⟨⟨v_i v_j⟩^M ⟨cos(θ_i − θ_j)⟩^C⟩^M
+    @add_con(core, c_wr_mccormick_ll,
+        c_mccormick(k.vv_min, k.cs_min, V.vv[k.i], V.cs[k.i], V.wr[k.i]) for k in q.branch;
+        ucon = d.branch_pinf)
+    @add_con(core, c_wr_mccormick_uu,
+        c_mccormick(k.vv_max, k.cs_max, V.vv[k.i], V.cs[k.i], V.wr[k.i]) for k in q.branch;
+        ucon = d.branch_pinf)
+    @add_con(core, c_wr_mccormick_lu,
+        c_mccormick(k.vv_min, k.cs_max, V.vv[k.i], V.cs[k.i], V.wr[k.i]) for k in q.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_wr_mccormick_ul,
+        c_mccormick(k.vv_max, k.cs_min, V.vv[k.i], V.cs[k.i], V.wr[k.i]) for k in q.branch;
+        lcon = d.branch_ninf)
+
+    # (22c) Im(W_ij) = ⟨⟨v_i v_j⟩^M ⟨sin(θ_i − θ_j)⟩^S⟩^M
+    @add_con(core, c_wi_mccormick_ll,
+        c_mccormick(k.vv_min, k.si_min, V.vv[k.i], V.si[k.i], V.wi[k.i]) for k in q.branch;
+        ucon = d.branch_pinf)
+    @add_con(core, c_wi_mccormick_uu,
+        c_mccormick(k.vv_max, k.si_max, V.vv[k.i], V.si[k.i], V.wi[k.i]) for k in q.branch;
+        ucon = d.branch_pinf)
+    @add_con(core, c_wi_mccormick_lu,
+        c_mccormick(k.vv_min, k.si_max, V.vv[k.i], V.si[k.i], V.wi[k.i]) for k in q.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_wi_mccormick_ul,
+        c_mccormick(k.vv_max, k.si_min, V.vv[k.i], V.si[k.i], V.wi[k.i]) for k in q.branch;
+        lcon = d.branch_ninf)
+
+    # (22d), as (40): the current magnitude
+    @add_con(core, c_current_magnitude,
+        c_qc_current_magnitude(k, V.ccm[k.i], V.w[k.f_bus], V.w[k.t_bus], V.wr[k.i], V.wi[k.i],
+            F.p[k.f_idx], F.q[k.f_idx]) for k in q.branch)
+    # (22e), as (36): |S_ij|² ≤ W_ii l_ij / |T_ij|²
+    @add_con(core, c_power_magnitude,
+        c_qc_power_magnitude(k, F.p[k.f_idx], F.q[k.f_idx], V.w[k.f_bus], V.ccm[k.i]) for k in q.branch;
+        lcon = d.branch_ninf)
+
+    return core, (;
+        c_from_thermal_limit, c_to_thermal_limit, c_angle_upper, c_angle_lower,
+        c_w_sqr, c_w_sqr_secant,
+        c_vv_mccormick_ll, c_vv_mccormick_uu, c_vv_mccormick_lu, c_vv_mccormick_ul,
+        c_cos_upper, c_cos_lower, c_sin_upper, c_sin_lower,
+        c_wr_mccormick_ll, c_wr_mccormick_uu, c_wr_mccormick_lu, c_wr_mccormick_ul,
+        c_wi_mccormick_ll, c_wi_mccormick_uu, c_wi_mccormick_lu, c_wi_mccormick_ul,
+        c_current_magnitude, c_power_magnitude,
+    )
 end
 
 # ── the spine ───────────────────────────────────────────────────────────────

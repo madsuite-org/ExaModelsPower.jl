@@ -46,6 +46,29 @@ function test_rect_voltage(result, result_pm, vr, vim)
     end
 end
 
+# The convex relaxations, solved and checked against PowerModels' formulation
+# of the same model -- SOC against SOCWRPowerModel, QC against QCRMPowerModel
+# (the QC paper's Model 5: recursive McCormick with the current-magnitude cone)
+# -- and against each other: QC is at least as tight as SOC (Coffrin, Hijazi &
+# Van Hentenryck 2016) and both relax AC, so SOC <= QC <= AC. Only objectives
+# are compared; a relaxation need not pin its set points down uniquely.
+# case3_lmbd's binding line limit is what exercises QC's current-magnitude
+# bound: without it, QC sat 2.9e-4 below PowerModels' there.
+function test_relaxations(filename)
+    solve(form) = exasolve(ac_opf_model(filename; form = form)[1], nothing; print_level = MadNLP.ERROR)
+    ac, soc, qc = solve(Polar()), solve(SOC()), solve(QC())
+    for r in (ac, soc, qc)
+        @test r.status == MadNLP.SOLVE_SUCCEEDED
+    end
+    tol = ac.options.tol
+    ipopt = JuMP.optimizer_with_attributes(Ipopt.Optimizer, "tol" => Float64(tol), "print_level" => 0)
+    @test isapprox(soc.objective, solve_opf(filename, SOCWRPowerModel, ipopt)["objective"], rtol = tol * 100)
+    @test isapprox(qc.objective, solve_opf(filename, QCRMPowerModel, ipopt)["objective"], rtol = tol * 100)
+    slack = tol * 100 * abs(ac.objective)
+    @test soc.objective <= qc.objective + slack
+    @test qc.objective <= ac.objective + slack
+end
+
 function test_case5(result, result_pm, result_nlp_pm, pg, qg, p, q)
     test_static_case(result, result_pm, result_nlp_pm, pg, qg)
 end

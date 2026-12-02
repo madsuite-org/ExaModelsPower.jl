@@ -249,3 +249,68 @@ function c_soc_angle_lower(b, wr, wi)
     return wi - tan(b.angmin) * wr
 end
 
+# ── QC ───────────────────────────────────────────────────────────────────────
+#
+# Coffrin, Hijazi & Van Hentenryck, "The QC Relaxation: A Theoretical and
+# Computational Study on Optimal Power Flow", IEEE Trans. Power Syst. 31(4),
+# 2016 — Model 5 (C-QC), in the extended form of its appendix (line charging,
+# transformers). The W-space flow, balance and angle rows above are shared with
+# SOC; these are the rows QC adds. `k` is a row of `data.qc.branch`, which
+# carries every envelope coefficient — see `_qc_branch` in opf.jl.
+
+# (22a) W_ii = ⟨v_i²⟩^T, (T-CONV): w ≥ vm², and w ≤ the secant over the bounds.
+function c_qc_sqr(w, vm)
+    return w - vm^2
+end
+
+function c_qc_sqr_secant(b, w, vm)
+    return w - (b.vmax + b.vmin) * vm + b.vmax * b.vmin
+end
+
+# ⟨xy⟩^M (M-CONV): z minus the McCormick plane through the corner (xb, yb) of
+# the box. Through (xˡ, yˡ) and (xᵘ, yᵘ) it bounds z from below (≥ 0); through
+# (xˡ, yᵘ) and (xᵘ, yˡ) from above (≤ 0). Used for v_i v_j, and again for the
+# outer product of the recursive McCormick in (22b)–(22c).
+function c_mccormick(xb, yb, x, y, z)
+    return z - (xb * y + yb * x - xb * yb)
+end
+
+# ⟨cos(θ_i − θ_j)⟩^C (C-CONV): cs ≤ 1 − k θ², and cs ≥ the secant over the
+# angle bounds (the paper's cs ≥ cos(θᵘ) when the bounds are symmetric).
+function c_qc_cos_upper(k, cs, va_f, va_t)
+    return cs - 1 + k.cos_k * (va_f - va_t)^2
+end
+
+function c_qc_cos_lower(k, cs, va_f, va_t)
+    return cs - k.cos_a * (va_f - va_t) - k.cos_b
+end
+
+# ⟨sin(θ_i − θ_j)⟩^S (S-CONV): si between two lines in θ.
+function c_qc_sin_upper(k, si, va_f, va_t)
+    return si - k.sin_ua * (va_f - va_t) - k.sin_ub
+end
+
+function c_qc_sin_lower(k, si, va_f, va_t)
+    return si - k.sin_la * (va_f - va_t) - k.sin_lb
+end
+
+# The lifted current magnitude l_ij (`ccm`), as the paper's (40):
+#   l = |Y|²(W_ii/|T|² − 2 Re(W_ij T*)/|T|² + W_jj) − |Y^c|² W_ii/|T|² + 2 Re(Y^c S_ij)
+# with Y^c = g_fr + i b_fr (the paper's −b^c Im(S_ij) term when g_fr = 0).
+# The paper states the loss equation (37), S_ij + S_ji = Z_ij(…), and shows in
+# the proof of Theorem A.1 that this assignment satisfies it. Given the flow
+# rows the two are equivalent, but (37) is two real rows and one of them is a
+# linear combination of the flow rows — a rank-deficient Jacobian for an
+# interior-point solver — so the one real row is written instead.
+function c_qc_current_magnitude(k, ccm, w_f, w_t, wr, wi, p_f, q_f)
+    return ccm - k.ym2 * (w_f / k.ttm + w_t - 2 * (k.tr * wr + k.ti * wi) / k.ttm) +
+           (k.g_fr^2 + k.b_fr^2) * w_f / k.ttm - 2 * (k.g_fr * p_f - k.b_fr * q_f)
+end
+
+# (36) |S_ij|² ≤ W_ii l_ij / |T_ij|² — the current-based cone (C-SOC). With
+# the flow rows it is equivalent to |W_ij|² ≤ W_ii W_jj (Theorem A.1), which is
+# why Model 5 states no voltage-product cone of its own.
+function c_qc_power_magnitude(k, p_f, q_f, w_f, ccm)
+    return p_f^2 + q_f^2 - w_f * ccm / k.ttm
+end
+
