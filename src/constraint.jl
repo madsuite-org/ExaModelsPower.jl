@@ -182,6 +182,19 @@ function c_active_power_balance_dc(b)
     return b.pd + b.gs
 end
 
+# DC with line losses (`DCLL`), as PowerModels' `DCPLLPowerModel`. The from end
+# of each branch carries DC's flow (`c_ohms_law_dcopf`); the to end returns that
+# flow less the line's loss, approximated as r p_f²: the r |I|² loss at unit
+# voltage magnitude with the reactive flow neglected. PowerModels writes the
+# coefficient as g / (g² + b²), which is `br_r` wherever the impedance is
+# nonzero, and `br_r` is 0 rather than 0/0 where it is not.
+#
+# One-sided, p_f + p_t ≥ r p_f², so the row is convex. At the optimum it binds
+# wherever dissipating more power would cost more generation.
+function c_line_loss_dcll(br, p_f, p_t)
+    return p_f + p_t - br.br_r * p_f^2
+end
+
 # ── SOC / QC W-space formulations ──────────────────────────────────────────────
 #
 # SOC (Second Order Cone) and QC (Quadratic Convex) relaxations use lifted voltage

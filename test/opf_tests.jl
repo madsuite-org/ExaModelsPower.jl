@@ -69,6 +69,27 @@ function test_relaxations(filename)
     @test qc.objective <= ac.objective + slack
 end
 
+# DC with line losses, solved and checked against PowerModels' DCPLLPowerModel,
+# which is the same model: DC's flow at each branch's from end, flows per arc,
+# and the loss row p_f + p_t ≥ r p_f². The row is an inequality in both, so the
+# objective alone would not say whether the losses were charged; check too that
+# every row binds. That holds on the test cases, not in general: a line can
+# burn power where that lowers cost, as zero-resistance branch 178 of
+# case300_ieee does into a bus with a negative price, in both models.
+function test_dcll(filename)
+    m, vars, _ = ac_opf_model(filename; form = DCLL())
+    result = exasolve(m, nothing; print_level = MadNLP.ERROR)
+    @test result.status == MadNLP.SOLVE_SUCCEEDED
+    tol = result.options.tol
+    ipopt = JuMP.optimizer_with_attributes(Ipopt.Optimizer, "tol" => Float64(tol), "print_level" => 0)
+    @test isapprox(result.objective, solve_opf(filename, DCPLLPowerModel, ipopt)["objective"], rtol = tol * 100)
+    p = Array(solution(result, vars.p))
+    data, = ExaModelsPower.opf_args(filename)
+    for br in data.branch
+        @test isapprox(p[br.f_idx] + p[br.t_idx], br.br_r * p[br.f_idx]^2, atol = tol * 100)
+    end
+end
+
 function test_case5(result, result_pm, result_nlp_pm, pg, qg, p, q)
     test_static_case(result, result_pm, result_nlp_pm, pg, qg)
 end

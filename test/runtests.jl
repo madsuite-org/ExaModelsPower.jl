@@ -207,6 +207,20 @@ function runtests()
                 end
             end
 
+            # DC with line losses: the same guarantees, and its solve against
+            # PowerModels' DCPLLPowerModel.
+            for (filename, case, _) in test_cases
+                @testset "$case, recipe == eager, dcll" begin
+                    test_recipe_equivalence(filename, DCLL())
+                end
+                @testset "$case, solution handles, dcll" begin
+                    test_solution_handles(filename, DCLL())
+                end
+                @testset "$case, DCLL vs PowerModels" begin
+                    test_dcll(filename)
+                end
+            end
+
         end
 
         # Once for the whole suite, not once per case and formulation:
@@ -318,6 +332,15 @@ function runtests()
                 @testset "$case, DCOPF, $backend" begin
                     m32, _, _ = dcopf_model(filename; T=Float32, backend = backend)
                     m64, _, _ = dcopf_model(filename; T=Float64, backend = backend)
+                    test_callbacks(m32, m64, backend)
+                end
+            end
+
+            # DC with line losses; solved once, above.
+            for (filename, case, _) in test_cases
+                @testset "$case, DCLL, $backend" begin
+                    m32, _, _ = ac_opf_model(filename; T = Float32, backend = backend, form = DCLL())
+                    m64, _, _ = ac_opf_model(filename; T = Float64, backend = backend, form = DCLL())
                     test_callbacks(m32, m64, backend)
                 end
             end

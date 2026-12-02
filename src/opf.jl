@@ -321,6 +321,16 @@ squared, the paper's l_ij).
 """
 struct QC <: OPFForm end
 
+"""
+DC with line losses — Coffrin, Van Hentenryck & Bent (2012), "Approximating
+Line Losses and Apparent Power in AC Power Flow Linearizations", as
+PowerModels' `DCPLLPowerModel`. DC's angles and Ohm's law fix the from end of
+each branch; flows are per arc rather than per branch, so the to end can
+differ from it by the loss, `p_ij + p_ji ≥ r_ij p_ij²`. The quadratic is kept
+as is rather than replaced by the paper's piecewise-linear segments.
+"""
+struct DCLL <: OPFForm end
+
 
 
 # ── variables ────────────────────────────────────────────────────────────────
@@ -385,12 +395,12 @@ end
 # the tail is empty, `V.va[i, t]` when it is `(t,)`.
 
 # QC carries polar angles, so its reference and angle-difference rows are Polar's.
-@inline c_ref(::Union{Polar,DC,QC}, V, i, idx...) = c_ref_angle_polar(V.va[i, idx...])
+@inline c_ref(::Union{Polar,DC,DCLL,QC}, V, i, idx...) = c_ref_angle_polar(V.va[i, idx...])
 @inline c_ref(::Rect, V, i, idx...) = c_ref_angle_rect(V.vr[i, idx...], V.vim[i, idx...])
 # SOC: no explicit angle variables, reference is implicit in W-space
 @inline c_ref(::SOC, V, i, idx...) = c_ref_angle_w(V.w[i, idx...])
 
-@inline c_angle(::Union{Polar,DC,QC}, b, V, idx...) =
+@inline c_angle(::Union{Polar,DC,DCLL,QC}, b, V, idx...) =
     c_phase_angle_diff_polar(b, V.va[b.f_bus, idx...], V.va[b.t_bus, idx...])
 @inline c_angle(::Rect, b, V, idx...) =
     c_phase_angle_diff_rect(b, V.vr[b.f_bus, idx...], V.vr[b.t_bus, idx...],
@@ -404,7 +414,7 @@ end
     c_active_power_balance_demand_rect(b, V.vr[b.i, idx...], V.vim[b.i, idx...])
 # The DC active balance takes no voltage; `V` and the index tail are carried for
 # uniformity with the other formulations.
-@inline c_bal_p(::DC, b, V, idx...) = c_active_power_balance_dc(b)
+@inline c_bal_p(::Union{DC,DCLL}, b, V, idx...) = c_active_power_balance_dc(b)
 @inline c_bal_p(::Union{SOC,QC}, b, V, idx...) = c_active_power_balance_demand_w(b, V.w[b.i, idx...])
 @inline c_bal_q(::Polar, b, V, idx...) = c_reactive_power_balance_demand_polar(b, V.vm[b.i, idx...])
 @inline c_bal_q(::Rect, b, V, idx...) =
@@ -732,12 +742,12 @@ end
 # limits — so `add_extras!` is where the merge would start costing more than it
 # saves if a formulation needed several such no-ops. It needs one.
 
-function add_voltage!(core, ::DC, d)
+function add_voltage!(core, ::Union{DC,DCLL}, d)
     @add_var(core, va, length(d.bus); start = d.va_start)
     return core, (; va)
 end
 
-function add_generation!(core, ::DC, d)
+function add_generation!(core, ::Union{DC,DCLL}, d)
     @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
     return core, (; pg)
 end
@@ -768,6 +778,43 @@ function add_balance!(core, form::DC, d, V, G, F)
 end
 
 add_extras!(core, ::DC, d, V, F) = (core, (;))
+
+# ── DCLL: the methods that differ from DC ───────────────────────────────────
+#
+# DC's voltage and generation methods, and its `c_ref`, `c_angle` and `c_bal_p`
+# selectors, take `DCLL` too. What differs is that a lossy line's two ends
+# carry different flows, so the flow is per arc, as in the AC forms, and each
+# end enters its own bus's balance. The from end keeps DC's Ohm's law; the to
+# end is tied to it only by the loss row, so the to bus receives at most what
+# the from bus sent less r p_f².
+
+function add_flows!(core, ::DCLL, d)
+    @add_var(core, p, length(d.arc); start = d.p_start, lvar = -d.rate_a, uvar = d.rate_a)
+    return core, (; p)
+end
+
+# PowerModels' `constraint_ohms_yt_from` and `constraint_ohms_yt_to` for
+# `DCPLLPowerModel`: DC's flow at the from end, and the loss row
+# p_f + p_t ≥ r p_f² (see `c_line_loss_dcll`).
+function add_flow_constraints!(core, ::DCLL, d, V, F)
+    @add_con(core, c_ohms_law,
+        c_ohms_law_dcopf(dc_susceptance(br), F.p[br.f_idx], V.va[br.f_bus], V.va[br.t_bus]) for br in d.branch)
+    @add_con(core, c_line_loss,
+        c_line_loss_dcll(br, F.p[br.f_idx], F.p[br.t_idx]) for br in d.branch; ucon = d.branch_pinf)
+    return core, (; c_ohms_law, c_line_loss)
+end
+
+# Per arc, as the AC forms do it: the from end's `p_f` at `f_bus`, the to end's
+# `p_t` at `t_bus`. DC's `+pf`/`-pf` pair is what made it lossless.
+function add_balance!(core, form::DCLL, d, V, G, F)
+    @add_con(core, c_active_power_balance, c_bal_p(form, b, V) for b in d.bus)
+    @add_con!(core, c_active_power_balance, g.bus => -G.pg[g.i] for g in d.gen)
+    @add_con!(core, c_active_power_balance, a.bus => F.p[a.i] for a in d.arc)
+    return core, (; c_active_power_balance)
+end
+
+# As in DC, the thermal limits are the flow variables' bounds.
+add_extras!(core, ::DCLL, d, V, F) = (core, (;))
 
 # ── DC entry points ─────────────────────────────────────────────────────────
 #

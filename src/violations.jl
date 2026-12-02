@@ -6,7 +6,7 @@
 const VIOLATION_GROUPS = (
     power_balance = (:c_active_power_balance, :c_reactive_power_balance),
     power_flow = (:c_to_active_power_flow, :c_to_reactive_power_flow, :c_from_active_power_flow,
-                  :c_from_reactive_power_flow, :c_ohms_law, :c_ref_angle),
+                  :c_from_reactive_power_flow, :c_ohms_law, :c_line_loss, :c_ref_angle),
     branch_flow = (:c_from_thermal_limit, :c_to_thermal_limit, :p, :q, :pf),
     angle_difference = (:c_phase_angle_diff,),
     voltage = (:vm, :c_voltage_magnitude),
@@ -21,7 +21,8 @@ OPF model built by `opf_model` (any form, on any backend), at the point `x`, as 
 `NamedTuple` of `Float64`s in the model's units (per unit, radians):
 
 - `power_balance`: active and reactive power balance at each bus;
-- `power_flow`: the branch flow equations (Ohm's law in `DC()`) and the reference angle;
+- `power_flow`: the branch flow equations (Ohm's law in `DC()`, and the loss row in
+  `DCLL()`) and the reference angle;
 - `branch_flow`: the branch flow limits, `p² + q² ≤ rate²` and the flow bounds;
 - `angle_difference`: the phase angle difference limits;
 - `voltage`: the voltage magnitude bounds (a variable bound in `Polar()`, a
