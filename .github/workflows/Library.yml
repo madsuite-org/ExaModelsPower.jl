@@ -6,15 +6,18 @@ name: Library
 
 on:
   push:
-    branches: [main]
+    branches: [main, xplat-cpu]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 jobs:
   library:
-    uses: madsuite-org/cnlplib/.github/workflows/library.yml@main
+    uses: madsuite-org/cnlplib/.github/workflows/library.yml@xplat-cpu
     with:
       name: emp
+      device: ""
+      cnlplib-ref: xplat-cpu
+      examodelscompiler-rev: xplat-cpu
     permissions:
       contents: write
