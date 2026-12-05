@@ -9,6 +9,8 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # the nightly: library.yml skips a commit the nightly was already built from
+  schedule: [{ cron: "30 6 * * *" }]
   workflow_dispatch:
 
 jobs:
