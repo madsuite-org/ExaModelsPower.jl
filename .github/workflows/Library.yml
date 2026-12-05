@@ -16,5 +16,7 @@ jobs:
     uses: madsuite-org/cnlplib/.github/workflows/library.yml@main
     with:
       name: emp
+      # ExaModelsCompiler from ExaModels.jl main: Windows bundles need #392, in no release yet
+      examodelscompiler-rev: "2bd8054526b39312b7555f323112b311b0e772ac"
     permissions:
       contents: write
