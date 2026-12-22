@@ -102,6 +102,57 @@ function c_voltage_magnitude_rect(vr, vim)
     return vr^2 + vim^2
 end
 
+# The branch flows as expressions of the voltages, for a formulation without flow
+# variables (`Reduced`): each `c_*_power_flow_*` above is the flow variable minus the
+# matching expression here.
+function to_active_power_flow_polar(b, vm_f, vm_t, va_f, va_t)
+    return b.c5 * vm_f^2 +
+    b.c3 * (vm_f * vm_t * cos(va_f - va_t)) +
+    b.c4 * (vm_f * vm_t * sin(va_f - va_t))
+end
+
+function to_reactive_power_flow_polar(b, vm_f, vm_t, va_f, va_t)
+    return -b.c6 * vm_f^2 -
+    b.c4 * (vm_f * vm_t * cos(va_f - va_t)) +
+    b.c3 * (vm_f * vm_t * sin(va_f - va_t))
+end
+
+function from_active_power_flow_polar(b, vm_f, vm_t, va_f, va_t)
+    return b.c7 * vm_t^2 +
+    b.c1 * (vm_t * vm_f * cos(va_t - va_f)) +
+    b.c2 * (vm_t * vm_f * sin(va_t - va_f))
+end
+
+function from_reactive_power_flow_polar(b, vm_f, vm_t, va_f, va_t)
+    return -b.c8 * vm_t^2 -
+    b.c2 * (vm_t * vm_f * cos(va_t - va_f)) +
+    b.c1 * (vm_t * vm_f * sin(va_t - va_f))
+end
+
+function to_active_power_flow_rect(b, vr_f, vr_t, vim_f, vim_t)
+    return b.c5 * (vr_f^2 + vim_f^2) +
+    b.c3 * (vr_f * vr_t + vim_f * vim_t) +
+    b.c4 * (vim_f * vr_t - vr_f * vim_t)
+end
+
+function to_reactive_power_flow_rect(b, vr_f, vr_t, vim_f, vim_t)
+    return -b.c6 * (vr_f^2 + vim_f^2) -
+    b.c4 * (vr_f * vr_t + vim_f * vim_t) +
+    b.c3 * (vim_f * vr_t - vr_f * vim_t)
+end
+
+function from_active_power_flow_rect(b, vr_f, vr_t, vim_f, vim_t)
+    return b.c7 * (vr_t^2 + vim_t^2) +
+    b.c1 * (vr_f * vr_t + vim_f * vim_t) +
+    b.c2 * (vim_t * vr_f - vr_t * vim_f)
+end
+
+function from_reactive_power_flow_rect(b, vr_f, vr_t, vim_f, vim_t)
+    return -b.c8 * (vr_t^2 + vim_t^2) -
+    b.c2 * (vr_f * vr_t + vim_f * vim_t) +
+    b.c1 * (vim_t * vr_f - vr_t * vim_f)
+end
+
 #storage constraints
 
 #Formulation from Geth, Coffrin, Fobes (2020)

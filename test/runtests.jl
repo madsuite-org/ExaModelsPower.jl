@@ -14,6 +14,7 @@ include("matpower_output_tests.jl")
 include("violations_tests.jl")
 include("case_start_tests.jl")
 include("zero_compile_tests.jl")
+include("reduced_tests.jl")
 
 # CI runs each backend, and the GOC3 smoke test, as a separate job, so the wall clock is
 # the slowest of them rather than their sum (they were 13.0, 14.8, 21.5 and 74.9 min in run
@@ -155,6 +156,7 @@ function runtests()
             test_matpower_output("../data/pglib_opf_case14_ieee.m")
             test_violations("../data/pglib_opf_case14_ieee.m")
             test_case_start("../data/pglib_opf_case14_ieee.m")
+            test_reduced("../data/pglib_opf_case14_ieee.m")
             # The workload runs at precompile time, where coverage does not see it: run it
             # here too, so that a change that breaks it fails a test rather than only a
             # precompile, and its lines are counted.

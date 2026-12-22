@@ -36,7 +36,7 @@ end
 # recipe has two more halves that a caller needs by name — the recipe itself and
 # the arguments that close it — plus the eagerly-built core that `ExaModelsC`
 # compiles. Neither ends in "model", so they are named here.
-export OPFForm, Polar, Rect, DC
+export OPFForm, Polar, Rect, DC, Reduced
 export write_matpower_solution, opf_violations, write_violations
 export opf_report_instance, opf_report_solution
 export CASE_START, case_start, write_case_start

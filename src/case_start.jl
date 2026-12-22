@@ -32,7 +32,7 @@ _start_overrides(s) = NamedTuple(s)
     case_start(case_file, model) -> Vector
 
 The starting point of `model`, a static model built by [`opf_model`](@ref) (`Polar()`,
-`Rect()` or `DC()`; not a multi-period model), with the bus voltages and generator
+`Rect()`, `DC()` or `Reduced`; not a multi-period model), with the bus voltages and generator
 dispatch taken from `case_file`, as [`CASE_START`](@ref) defines them: `model`'s own `x0`
 with those blocks replaced. A `Vector` on the host, also for a model on a GPU.
 `case_file` must be the case `model` was built from, or one with the same buses and
@@ -63,6 +63,7 @@ _place_start!(x, ::Polar, r, d) =
 _place_start!(x, ::Rect, r, d) =
     (_copy_block!(x, r.vr, d.vr_start); _copy_block!(x, r.vim, d.vim_start);
      _copy_block!(x, r.pg, d.pg_start); _copy_block!(x, r.qg, d.qg_start))
+_place_start!(x, f::Reduced, r, d) = _place_start!(x, f.form, r, d)
 _place_start!(x, ::DC, r, d) = (_copy_block!(x, r.va, d.va_start); _copy_block!(x, r.pg, d.pg_start))
 
 """

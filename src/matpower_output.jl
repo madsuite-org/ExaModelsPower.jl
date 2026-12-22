@@ -57,10 +57,13 @@ end
 
 # The formulation a model was built with, by dispatch on its voltage block:
 # `vm` (polar), `vr` (rectangular), or neither (DC).
-_mp_form(r::NamedTuple) = _mp_form(Val(hasfield(typeof(r), :vm)), Val(hasfield(typeof(r), :vr)))
-_mp_form(::Val{true}, ::Val{false}) = Polar()
-_mp_form(::Val{false}, ::Val{true}) = Rect()
-_mp_form(::Val{false}, ::Val{false}) = DC()
+# A polar or rectangular model without the flow variables `p` is `Reduced`.
+_mp_form(r::NamedTuple) = _mp_form(Val(hasfield(typeof(r), :vm)), Val(hasfield(typeof(r), :vr)), Val(hasfield(typeof(r), :p)))
+_mp_form(::Val{true}, ::Val{false}, ::Val{true}) = Polar()
+_mp_form(::Val{false}, ::Val{true}, ::Val{true}) = Rect()
+_mp_form(::Val{true}, ::Val{false}, ::Val{false}) = Reduced(Polar())
+_mp_form(::Val{false}, ::Val{true}, ::Val{false}) = Reduced(Rect())
+_mp_form(::Val{false}, ::Val{false}, ::Val) = DC()
 
 function write_matpower_solution(
     io::IO, case_file::AbstractString, vars, cons, x, y, zl, zu;
@@ -143,6 +146,9 @@ _mp_blk(v, a) = view(a, (v.offset + 1):(v.offset + ExaModels.total(v.size)))
 # The result columns of a solution, per active bus, generator and branch, in the
 # units MATPOWER reports them in, except powers (p.u., scaled when written) and
 # angles (radians).
+_mp_columns(::Reduced, vars, cons, x, y, zl, zu, base) = throw(ArgumentError(
+    "write_matpower_solution does not support a Reduced formulation: it has no branch flow variables to write"))
+
 function _mp_columns(form::Union{Polar,Rect}, vars, cons, x, y, zl, zu, base)
     blk = _mp_blk
     vm, va, mu_vmax, mu_vmin = _mp_voltages(form, vars, cons, x, y, zl, zu)
