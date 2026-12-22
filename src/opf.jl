@@ -296,15 +296,6 @@ end
 @inline ac_flow_expr(::Rect, ::Val{:fr}, b, V) =
     from_reactive_power_flow_rect(b, V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
 
-# `Reduced` shares the voltages, the generation and the per-bus expressions of its form.
-add_voltage!(core, r::Reduced, d) = add_voltage!(core, r.form, d)
-add_generation!(core, r::Reduced, d) = add_generation!(core, r.form, d)
-add_flows!(core, ::Reduced, d) = (core, (;))
-@inline c_ref(r::Reduced, V, i) = c_ref(r.form, V, i)
-@inline c_angle(r::Reduced, b, V) = c_angle(r.form, b, V)
-@inline c_bal_p(r::Reduced, b, V) = c_bal_p(r.form, b, V)
-@inline c_bal_q(r::Reduced, b, V) = c_bal_q(r.form, b, V)
-
 # ── constraint groups ───────────────────────────────────────────────────────
 
 function add_flow_constraints!(core, form::Union{Polar,Rect}, d, V, F)
@@ -329,41 +320,6 @@ function add_balance!(core, form::Union{Polar,Rect}, d, V, G, F)
     @add_con!(core, c_active_power_balance, g.bus => -G.pg[g.i] for g in d.gen)
     @add_con!(core, c_reactive_power_balance, g.bus => -G.qg[g.i] for g in d.gen)
     return core, (; c_active_power_balance, c_reactive_power_balance)
-end
-
-add_flow_constraints!(core, ::Reduced, d, V, F) = (core, (;))
-
-function add_balance!(core, r::Reduced, d, V, G, F)
-    f = r.form
-    @add_con(core, c_active_power_balance, c_bal_p(f, b, V) for b in d.bus)
-    @add_con(core, c_reactive_power_balance, c_bal_q(f, b, V) for b in d.bus)
-    @add_con!(core, c_active_power_balance, b.f_bus => ac_flow_expr(f, :ta, b, V) for b in d.branch)
-    @add_con!(core, c_active_power_balance, b.t_bus => ac_flow_expr(f, :fa, b, V) for b in d.branch)
-    @add_con!(core, c_reactive_power_balance, b.f_bus => ac_flow_expr(f, :tr, b, V) for b in d.branch)
-    @add_con!(core, c_reactive_power_balance, b.t_bus => ac_flow_expr(f, :fr, b, V) for b in d.branch)
-    @add_con!(core, c_active_power_balance, g.bus => -G.pg[g.i] for g in d.gen)
-    @add_con!(core, c_reactive_power_balance, g.bus => -G.qg[g.i] for g in d.gen)
-    return core, (; c_active_power_balance, c_reactive_power_balance)
-end
-
-function add_thermal_reduced!(core, f, d, V)
-    @add_con(core, c_from_thermal_limit,
-        c_thermal_limit(b, ac_flow_expr(f, :ta, b, V), ac_flow_expr(f, :tr, b, V)) for b in d.branch;
-        lcon = d.branch_ninf)
-    @add_con(core, c_to_thermal_limit,
-        c_thermal_limit(b, ac_flow_expr(f, :fa, b, V), ac_flow_expr(f, :fr, b, V)) for b in d.branch;
-        lcon = d.branch_ninf)
-    return core, (; c_from_thermal_limit, c_to_thermal_limit)
-end
-
-add_extras!(core, r::Reduced{Polar}, d, V, F) = add_thermal_reduced!(core, r.form, d, V)
-
-function add_extras!(core, r::Reduced{Rect}, d, V, F)
-    core, th = add_thermal_reduced!(core, r.form, d, V)
-    @add_con(core, c_voltage_magnitude,
-        c_voltage_magnitude_rect(V.vr[b.i], V.vim[b.i]) for b in d.bus;
-        lcon = d.vmin2, ucon = d.vmax2)
-    return core, (; th..., c_voltage_magnitude)
 end
 
 function add_extras!(core, ::Polar, d, V, F)
@@ -404,6 +360,59 @@ function build_opf(core, form::OPFForm, data, user_callback, ::Type{T}) where {T
     cons = merge((; c_ref_angle), flowcons, (; c_phase_angle_diff), balcons, extras)
     core, vars2, cons2 = user_callback(core, vars, cons)
     return core, (; vars..., vars2...), (; cons..., cons2...)
+end
+
+# `Reduced` has its own body rather than methods of the spine's steps: a spine step that
+# returned no flow variables would let the compiler consider the other formulations'
+# balance constraints with an empty flow tuple, and compile them at run time.
+function build_opf(core, form::Reduced, data, user_callback, ::Type{T}) where {T}
+    f = form.form
+    core, V = add_voltage!(core, f, data)
+    core, G = add_generation!(core, f, data)
+
+    @add_obj(core, o, gen_cost(g, G.pg[g.i]) for g in data.gen)
+    @add_con(core, c_ref_angle, c_ref(f, V, i) for i in data.ref_buses)
+    @add_con(core, c_phase_angle_diff, c_angle(f, b, V) for b in data.branch;
+        lcon = data.angmin, ucon = data.angmax)
+    core, balcons = add_balance_reduced!(core, f, data, V, G)
+    core, extras = add_extras_reduced!(core, f, data, V)
+
+    vars = merge(V, G)
+    cons = merge((; c_ref_angle), (; c_phase_angle_diff), balcons, extras)
+    core, vars2, cons2 = user_callback(core, vars, cons)
+    return core, (; vars..., vars2...), (; cons..., cons2...)
+end
+
+function add_balance_reduced!(core, f, d, V, G)
+    @add_con(core, c_active_power_balance, c_bal_p(f, b, V) for b in d.bus)
+    @add_con(core, c_reactive_power_balance, c_bal_q(f, b, V) for b in d.bus)
+    @add_con!(core, c_active_power_balance, b.f_bus => ac_flow_expr(f, :ta, b, V) for b in d.branch)
+    @add_con!(core, c_active_power_balance, b.t_bus => ac_flow_expr(f, :fa, b, V) for b in d.branch)
+    @add_con!(core, c_reactive_power_balance, b.f_bus => ac_flow_expr(f, :tr, b, V) for b in d.branch)
+    @add_con!(core, c_reactive_power_balance, b.t_bus => ac_flow_expr(f, :fr, b, V) for b in d.branch)
+    @add_con!(core, c_active_power_balance, g.bus => -G.pg[g.i] for g in d.gen)
+    @add_con!(core, c_reactive_power_balance, g.bus => -G.qg[g.i] for g in d.gen)
+    return core, (; c_active_power_balance, c_reactive_power_balance)
+end
+
+function add_thermal_reduced!(core, f, d, V)
+    @add_con(core, c_from_thermal_limit,
+        c_thermal_limit(b, ac_flow_expr(f, :ta, b, V), ac_flow_expr(f, :tr, b, V)) for b in d.branch;
+        lcon = d.branch_ninf)
+    @add_con(core, c_to_thermal_limit,
+        c_thermal_limit(b, ac_flow_expr(f, :fa, b, V), ac_flow_expr(f, :fr, b, V)) for b in d.branch;
+        lcon = d.branch_ninf)
+    return core, (; c_from_thermal_limit, c_to_thermal_limit)
+end
+
+add_extras_reduced!(core, f::Polar, d, V) = add_thermal_reduced!(core, f, d, V)
+
+function add_extras_reduced!(core, f::Rect, d, V)
+    core, th = add_thermal_reduced!(core, f, d, V)
+    @add_con(core, c_voltage_magnitude,
+        c_voltage_magnitude_rect(V.vr[b.i], V.vim[b.i]) for b in d.bus;
+        lcon = d.vmin2, ucon = d.vmax2)
+    return core, (; th..., c_voltage_magnitude)
 end
 
 """

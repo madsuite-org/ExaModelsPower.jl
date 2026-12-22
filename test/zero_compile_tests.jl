@@ -41,6 +41,17 @@ mktempdir() do dir
         opf_violations(m, x)
         case_start(case, m)
     end
+    # Reduced: no flow variables, so no MATPOWER solution to write
+    for form in (Reduced(Polar()), Reduced(Rect()))
+        m, vars, cons = opf_model(case; form, kw...)
+        m, vars, cons = opf_model(case; kw..., form)
+        x = NLPModels.get_x0(m)
+        NLPModels.obj(m, x)
+        NLPModels.grad!(m, x, similar(x))
+        NLPModels.cons!(m, x, similar(x, NLPModels.get_ncon(m)))
+        opf_violations(m, x)
+        case_start(case, m)
+    end
 end
 """
 
