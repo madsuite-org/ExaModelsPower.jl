@@ -1,8 +1,8 @@
 # start = :case: the starting point is the case file's voltages and dispatch, so a
 # model built from a solved case starts at that solution, and solves in fewer iterations.
 function test_case_start(case)
-    for (name, form, blocks) in (("polar", Polar(), (:va, :vm, :pg, :qg)),
-                                 ("rect", Rect(), (:vr, :vim, :pg, :qg)),
+    for (name, form, blocks) in (("polar", Polar(), (:va, :vm, :pg)),
+                                 ("rect", Rect(), (:vr, :vim, :pg)),
                                  ("dc", DC(), (:va, :pg)),
                                  ("polar full", Polar(reduced = false), (:va, :vm, :pg, :qg)))
         @testset "case start, $name" begin

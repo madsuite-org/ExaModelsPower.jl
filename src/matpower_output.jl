@@ -73,7 +73,7 @@ function write_matpower_solution(
 )
     lines = _mp_readlines(_mp_case_path(case_file))
     base = _mp_base_mva(lines)
-    s = _mp_columns(form, vars, cons, x, y, zl, zu, base, _mp_branches(form, case_file))
+    s = _mp_columns(form, vars, cons, x, y, zl, zu, base, _mp_data(form, case_file))
     degree = π / 180
 
     println(io, "%% Solved by ExaModelsPower: objective = ", objective, ", status = ", status)
@@ -148,29 +148,55 @@ _mp_blk(v, a) = view(a, (v.offset + 1):(v.offset + ExaModels.total(v.size)))
 # The result columns of a solution, per active bus, generator and branch, in the
 # units MATPOWER reports them in, except powers (p.u., scaled when written) and
 # angles (radians).
-# The branches of the case, as the model reads them, for a reduced formulation, whose
-# flows are computed from the voltages; `nothing` for one with flow variables.
-_mp_branches(::OPFForm, case_file) = nothing
-_mp_branches(::ReducedForm, case_file) = collect(only(opf_args(case_file, Float64, nothing)).branch)
+# The case data as the model reads it, for a reduced formulation, whose flows and reactive
+# generation are computed from the voltages; `nothing` for one with those variables.
+_mp_data(::OPFForm, case_file) = nothing
+_mp_data(::ReducedForm, case_file) = only(opf_args(case_file, Float64, nothing))
 
 # The flows at both ends of each branch (arc l is the from end of branch l, arc
 # l + nbranch the to end), from the flow variables or from the voltages.
-_mp_flows(::Union{Polar{false},Rect{false}}, vars, x, br) = (_mp_blk(vars.p, x), _mp_blk(vars.q, x))
-function _mp_flows(form::Union{Polar{true},Rect{true}}, vars, x, br)
+_mp_flows(::Union{Polar{false},Rect{false}}, vars, x, d) = (_mp_blk(vars.p, x), _mp_blk(vars.q, x))
+function _mp_flows(form::Union{Polar{true},Rect{true}}, vars, x, d)
+    br = collect(d.branch)
     V = form isa Polar ? (; vm = collect(_mp_blk(vars.vm, x)), va = collect(_mp_blk(vars.va, x))) :
                          (; vr = collect(_mp_blk(vars.vr, x)), vim = collect(_mp_blk(vars.vim, x)))
-    expr(s, b) = ac_flow_expr(form, s, b, V)
-    return [[expr(:ta, b) for b in br]; [expr(:fa, b) for b in br]],
-           [[expr(:tr, b) for b in br]; [expr(:fr, b) for b in br]]
+    # `Val`s written out, not built from a `Symbol` at run time: the flows must be inferable
+    # (`--trim=safe` compiles this writer into the library)
+    p = [[ac_flow_expr(form, Val(:ta), b, V) for b in br]; [ac_flow_expr(form, Val(:fa), b, V) for b in br]]
+    q = [[ac_flow_expr(form, Val(:tr), b, V) for b in br]; [ac_flow_expr(form, Val(:fr), b, V) for b in br]]
+    return p, q
 end
 
-function _mp_columns(form::Union{Polar,Rect}, vars, cons, x, y, zl, zu, base, br)
+# The reactive generation and the multipliers of its limits: the variable `qg` and its
+# bounds, or, in a reduced formulation, the bus's reactive injection split among its
+# generators in proportion to their ranges, with the multiplier of the bus's reactive
+# range for the limit it is at (`zu - zl` of the generators' `qg` in the full model).
+_mp_qg(::Union{Polar{false},Rect{false}}, vars, cons, x, y, zl, zu, base, vm, q, d) =
+    (collect(_mp_blk(vars.qg, x)), _mp_blk(vars.qg, zu) ./ base, _mp_blk(vars.qg, zl) ./ base)
+function _mp_qg(::Union{Polar{true},Rect{true}}, vars, cons, x, y, zl, zu, base, vm, q, d)
+    bus, gen, br = collect(d.bus), collect(d.gen), collect(d.branch)
+    nbr = length(br)
+    inj = [b.qd - b.bs * vm[i]^2 for (i, b) in enumerate(bus)]
+    for (l, b) in enumerate(br)
+        inj[b.f_bus] += q[l]
+        inj[b.t_bus] += q[l + nbr]
+    end
+    lo, hi = collect(d.bus_qmin), collect(d.bus_qmax)
+    share(i) = hi[i] > lo[i] ? clamp((inj[i] - lo[i]) / (hi[i] - lo[i]), 0.0, 1.0) : 0.0
+    qmin, qmax = collect(d.qmin), collect(d.qmax)
+    qg = [qmin[k] + share(g.bus) * (qmax[k] - qmin[k]) for (k, g) in enumerate(gen)]
+    lq = _mp_blk(cons.c_reactive_power_balance, y)
+    return qg, [max(lq[g.bus], 0) / base for g in gen], [max(-lq[g.bus], 0) / base for g in gen]
+end
+
+function _mp_columns(form::Union{Polar,Rect}, vars, cons, x, y, zl, zu, base, d)
     blk = _mp_blk
     vm, va, mu_vmax, mu_vmin = _mp_voltages(form, vars, cons, x, y, zl, zu)
     lam_p = blk(cons.c_active_power_balance, y) ./ base
     lam_q = blk(cons.c_reactive_power_balance, y) ./ base
 
-    p, q = _mp_flows(form, vars, x, br)
+    p, q = _mp_flows(form, vars, x, d)
+    qg, mu_qmax, mu_qmin = _mp_qg(form, vars, cons, x, y, zl, zu, base, vm, q, d)
     nbr = length(p) ÷ 2
     f, t = 1:nbr, (nbr + 1):(2nbr)
     # p² + q² ≤ rate²: d/drate of the squared limit is 2 rate, and where the
@@ -181,9 +207,9 @@ function _mp_columns(form::Union{Polar,Rect}, vars, cons, x, y, zl, zu, base, br
     degree = π / 180
     return (;
         vm, va, lam_p, lam_q, mu_vmax, mu_vmin,
-        pg = collect(blk(vars.pg, x)), qg = collect(blk(vars.qg, x)),
+        pg = collect(blk(vars.pg, x)), qg,
         mu_pmax = blk(vars.pg, zu) ./ base, mu_pmin = blk(vars.pg, zl) ./ base,
-        mu_qmax = blk(vars.qg, zu) ./ base, mu_qmin = blk(vars.qg, zl) ./ base,
+        mu_qmax, mu_qmin,
         pf = p[f], qf = q[f], pt = p[t], qt = q[t],
         mu_sf = max.(lsf, 0) .* 2 .* hypot.(p[f], q[f]) ./ base,
         mu_st = max.(lst, 0) .* 2 .* hypot.(p[t], q[t]) ./ base,
@@ -207,11 +233,11 @@ function _mp_voltages(::Rect, vars, cons, x, y, zl, zu)
     return vm, atan.(vim, vr), max.(lv, 0) .* 2 .* vm, max.(.-lv, 0) .* 2 .* vm
 end
 
-function _mp_columns(form::DC, vars, cons, x, y, zl, zu, base, br)
+function _mp_columns(form::DC, vars, cons, x, y, zl, zu, base, d)
     blk = _mp_blk
     va = collect(blk(vars.va, x))
     pg = collect(blk(vars.pg, x))
-    pf = _mp_dc_flow(form, vars, x, va, br)
+    pf = _mp_dc_flow(form, vars, x, va, d)
     mu_sf, mu_st = _mp_dc_flow_multipliers(form, vars, cons, y, zl, zu, base)
     lang = blk(cons.c_phase_angle_diff, y)
     degree = π / 180
@@ -231,8 +257,8 @@ end
 
 # The DC flow and the multipliers of its limit in the from-to and to-from direction: the
 # variable `pf` and its bounds, or the expression and the two sides of the flow-limit row.
-_mp_dc_flow(::DC{false}, vars, x, va, br) = collect(_mp_blk(vars.pf, x))
-_mp_dc_flow(::DC{true}, vars, x, va, br) = [active_power_flow_dc(b, va[b.f_bus], va[b.t_bus]) for b in br]
+_mp_dc_flow(::DC{false}, vars, x, va, d) = collect(_mp_blk(vars.pf, x))
+_mp_dc_flow(::DC{true}, vars, x, va, d) = [active_power_flow_dc(b, va[b.f_bus], va[b.t_bus]) for b in d.branch]
 _mp_dc_flow_multipliers(::DC{false}, vars, cons, y, zl, zu, base) =
     (_mp_blk(vars.pf, zu) ./ base, _mp_blk(vars.pf, zl) ./ base)
 function _mp_dc_flow_multipliers(::DC{true}, vars, cons, y, zl, zu, base)

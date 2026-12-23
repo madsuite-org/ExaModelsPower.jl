@@ -63,6 +63,10 @@ _place_start!(x, ::Polar, r, d) =
 _place_start!(x, ::Rect, r, d) =
     (_copy_block!(x, r.vr, d.vr_start); _copy_block!(x, r.vim, d.vim_start);
      _copy_block!(x, r.pg, d.pg_start); _copy_block!(x, r.qg, d.qg_start))
+_place_start!(x, ::Polar{true}, r, d) =
+    (_copy_block!(x, r.va, d.va_start); _copy_block!(x, r.vm, d.vm_start); _copy_block!(x, r.pg, d.pg_start))
+_place_start!(x, ::Rect{true}, r, d) =
+    (_copy_block!(x, r.vr, d.vr_start); _copy_block!(x, r.vim, d.vim_start); _copy_block!(x, r.pg, d.pg_start))
 _place_start!(x, ::DC, r, d) = (_copy_block!(x, r.va, d.va_start); _copy_block!(x, r.pg, d.pg_start))
 
 """
