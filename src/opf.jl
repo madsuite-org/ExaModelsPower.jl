@@ -258,10 +258,15 @@ end
 const FullAC = Union{Polar{false}, Rect{false}}
 const ReducedAC = Union{Polar{true}, Rect{true}}
 
-function add_generation!(core, form::Union{Polar, Rect}, d)
-    @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
+function add_generation!(core, form, d)
+    core, P = add_active_generation!(core, form, d)
     core, Q = add_reactive_generation!(core, form, d)
-    return core, (; pg, Q...)
+    return core, (; P..., Q...)
+end
+
+function add_active_generation!(core, form, d)
+    @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
+    return core, (; pg)
 end
 
 # The reactive generation is not in the objective and enters only the reactive balance of
@@ -273,7 +278,7 @@ function add_reactive_generation!(core, ::FullAC, d)
     @add_var(core, qg, length(d.gen); start = d.qg_start, lvar = d.qmin, uvar = d.qmax)
     return core, (; qg)
 end
-add_reactive_generation!(core, ::ReducedAC, d) = (core, (;))
+add_reactive_generation!(core, ::Union{ReducedAC, DC}, d) = (core, (;))
 
 function add_flows!(core, ::FullAC, d)
     @add_var(core, p, length(d.arc); start = d.p_start, lvar = -d.rate_a, uvar = d.rate_a)
@@ -513,11 +518,6 @@ end
 function add_voltage!(core, ::DC, d)
     @add_var(core, va, length(d.bus); start = d.va_start)
     return core, (; va)
-end
-
-function add_generation!(core, ::DC, d)
-    @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
-    return core, (; pg)
 end
 
 function add_flows!(core, ::DC{false}, d)

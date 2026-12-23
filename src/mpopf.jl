@@ -104,22 +104,22 @@ end
 @inline at_period(X::NamedTuple, t) = map(v -> AtPeriod(v, t), X)
 @inline at_period(::Nothing, t) = nothing
 
-function add_gen_vars_mp!(core, form::Union{Polar,Rect}, data, N)
-    @add_var(core, pg, length(data.gen), N; lvar = data.rep.pmin, uvar = data.rep.pmax)
+function add_gen_vars_mp!(core, form, data, N)
+    core, P = add_active_gen_vars_mp!(core, form, data, N)
     core, Q = add_reactive_gen_vars_mp!(core, form, data, N)
-    return core, (; pg, Q...)
+    return core, (; P..., Q...)
+end
+
+function add_active_gen_vars_mp!(core, form, data, N)
+    @add_var(core, pg, length(data.gen), N; lvar = data.rep.pmin, uvar = data.rep.pmax)
+    return core, (; pg)
 end
 
 function add_reactive_gen_vars_mp!(core, ::FullAC, data, N)
     @add_var(core, qg, length(data.gen), N; lvar = data.rep.qmin, uvar = data.rep.qmax)
     return core, (; qg)
 end
-add_reactive_gen_vars_mp!(core, ::ReducedAC, data, N) = (core, (;))
-
-function add_gen_vars_mp!(core, ::DC, data, N)
-    @add_var(core, pg, length(data.gen), N; lvar = data.rep.pmin, uvar = data.rep.pmax)
-    return core, (; pg)
-end
+add_reactive_gen_vars_mp!(core, ::Union{ReducedAC, DC}, data, N) = (core, (;))
 
 function add_flow_vars_mp!(core, ::FullAC, data, N)
     @add_var(core, p, length(data.arc), N; lvar = data.rep.nrate_a, uvar = data.rep.rate_a)
