@@ -15,12 +15,9 @@ on:
 
 jobs:
   library:
-    # TEMPORARY: the branch of madsuite-org/cnlplib#53, which adds `macos-runs-on`;
-    # back to @main (and no `cnlplib-ref`) once that is merged
-    uses: madsuite-org/cnlplib/.github/workflows/library.yml@macos-runs-on
+    uses: madsuite-org/cnlplib/.github/workflows/library.yml@main
     with:
       name: emp
-      cnlplib-ref: macos-runs-on
       # the self-hosted Mac: GitHub's macOS runners are often not available, and a
       # cancelled build keeps the nightly from being published
       macos-runs-on: '["self-hosted", "macOS"]'
