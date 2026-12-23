@@ -20,13 +20,14 @@ end
 # A placeholder supports field access and deferred arithmetic — `data.bus`,
 # `length(data.gen)`, `-data.rate_a` — and nothing else.  An array built to a
 # deferred size, a broadcast, or a comprehension has no symbolic form, and
-# `ExaModels` refuses them rather than silently mis-building.  Three things in
+# `ExaModels` refuses them rather than silently mis-building.  The things in
 # this model were written that way before, and none of them is dropped: each
 # becomes a value `opf_args` computes and passes in as ordinary data.
 #
 #   * starting points, previously `fill!(similar(data.bus, T), one(T))`;
 #   * the rectangular form's squared voltage bounds, previously `data.vmin.^2`;
-#   * the thermal limits' `-Inf` lower bounds, previously a filled array.
+#   * the thermal limits' `-Inf` lower bounds, previously a filled array;
+#   * the reactive limits summed per bus, the range of a reduced form's reactive balance.
 #
 # `opf_args` is the adapter between what a *user* has — a case file, and
 # preferences about how to start — and what the recipe (and, past it, the
@@ -64,12 +65,15 @@ function _opf_start_check(v, n)
     return v
 end
 
-# The defaults are the ones this model has always used: a flat start of 1.0 for
-# voltage magnitude, zero everywhere else (`zero(T)` is also `ExaModels`' own
-# default for a variable with no `start`).
+# The defaults: a flat start of 1.0 for voltage magnitude, the active generation at the
+# middle of its range, and zero everywhere else (`zero(T)` is also `ExaModels`' own default
+# for a variable with no `start`). Zero active generation is below the lower limit of most
+# generators, and moving the start inside the limits saves the solver the iterations spent
+# pushing it there (on pglib_opf_case78484_epigrids, 89 instead of 99 with MadNLP).
 _default_start(::Type{T}) where {T} =
     (va = zero(T), vm = one(T), vr = one(T), vim = zero(T),
-     pg = zero(T), qg = zero(T), p = zero(T), q = zero(T), pf = zero(T))
+     pg = _mid_active_generation, qg = zero(T), p = zero(T), q = zero(T), pf = zero(T))
+_mid_active_generation(d) = (d.pmin .+ d.pmax) ./ 2
 
 # A start entry may also be given as a function of the parsed data, which is how
 # a caller warm-starts from the case's own operating point — `start = (; vm = d
@@ -90,8 +94,9 @@ together with everything the recipe cannot compute from a placeholder.
 function of the parsed data (`d -> d.vm0` to warm-start from the case's own
 operating point). `start = :case` takes the bus voltages and generator dispatch
 from the case file ([`CASE_START`](@ref)); for a solved case, that is a warm
-start from its solution. Defaults are a flat `1.0` voltage magnitude and zero
-elsewhere, which is what this model used before the recipe split.
+start from its solution. Defaults are a flat `1.0` voltage magnitude, the active
+generation at the middle of its range, and zero elsewhere. A reduced formulation has no
+`qg`, `p`, `q` or `pf`, and ignores their starts.
 
 # Example
 ```julia
@@ -101,6 +106,14 @@ model = ExaModel(ac_opf_recipe()[1], args...)
 """
 opf_args(filename; T::Type{TT} = Float64, backend = nothing, start = (;)) where {TT} =
     opf_args(filename, T, backend, start)
+
+function _bus_sum(gen, v, nbus)
+    s = zeros(eltype(v), nbus)
+    for (k, g) in enumerate(gen)
+        s[g.bus] += v[k]
+    end
+    return s
+end
 
 # The positional method is the one a compiled library calls: `::Type{T}` makes
 # `T` a static parameter, where the keyword form leaves it a `Type`-typed value
@@ -128,6 +141,9 @@ function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
         vmin = p.vmin, vmax = p.vmax,
         pmin = p.pmin, pmax = p.pmax,
         qmin = p.qmin, qmax = p.qmax,
+        # the reactive limits summed over the generators of each bus, the range of a
+        # reduced formulation's reactive balance
+        bus_qmin = _bus_sum(p.gen, p.qmin, nbus), bus_qmax = _bus_sum(p.gen, p.qmax, nbus),
         angmin = p.angmin, angmax = p.angmax,
         rate_a = p.rate_a,
         # Per BRANCH, not per arc. `dcopf`'s `pf` is a branch-length block and
@@ -181,22 +197,56 @@ end
     OPFForm
 
 The formulation a model is built in: [`Polar`](@ref), [`Rect`](@ref) or
-[`DC`](@ref). Passed as an instance — `opf_model(file; form = Rect())` — so the
-choice is part of the TYPE the compiler sees. (Symbols were the pre-0.4
+[`DC`](@ref), each with or without branch flow variables (`reduced`). Passed as an
+instance — `opf_model(file; form = Rect())` — so the choice is part of the TYPE the compiler sees. (Symbols were the pre-0.4
 spelling; they made every call through them type-unstable and are gone.)
 """
 abstract type OPFForm end
 
-"Polar-voltage AC: variables `va`, `vm`."
-struct Polar <: OPFForm end
+"""
+    Polar(; reduced = false)
 
-"Rectangular-voltage AC: variables `vr`, `vim`, plus the voltage-magnitude rows."
-struct Rect <: OPFForm end
+Polar-voltage AC: variables `va`, `vm`. With `reduced = false` (the default) the branch
+flows are variables `p`, `q` defined by equality constraints, and `qg` a variable per
+generator. With `reduced = true` the flows are expressions of the voltages in the power
+balance and the thermal limits, and the reactive generation is eliminated: the reactive
+balance at a bus is a range over the reactive limits of its generators. The two have the same
+optimum; the reduced model has `2 × (number of arcs) + (number of generators)` fewer
+variables, `2 × (number of arcs)` fewer equality constraints, and denser thermal-limit rows.
+"""
+struct Polar{R} <: OPFForm
+    Polar{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
+end
+Polar(; reduced::Bool = false) = Polar{reduced}()
 
-"The DC linearization: `va` only, flows per branch, no reactive half."
-struct DC <: OPFForm end
+"""
+    Rect(; reduced = false)
 
+Rectangular-voltage AC: variables `vr`, `vim`, plus the voltage-magnitude rows. `reduced`
+as in [`Polar`](@ref).
+"""
+struct Rect{R} <: OPFForm
+    Rect{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
+end
+Rect(; reduced::Bool = false) = Rect{reduced}()
 
+"""
+    DC(; reduced = false)
+
+The DC linearization: `va` only, no reactive half. With `reduced = false` (the default) the
+branch flow is a variable `pf` per branch, defined by Ohm's law; with `reduced = true` it is
+an expression of the angles and its bound a linear constraint (`c_branch_flow_limit`).
+"""
+struct DC{R} <: OPFForm
+    DC{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
+end
+DC(; reduced::Bool = false) = DC{reduced}()
+
+# The formulations whose branch flows are expressions rather than variables, and the AC
+# ones of each kind.
+const ReducedForm = Union{Polar{true}, Rect{true}, DC{true}}
+const FullAC = Union{Polar{false}, Rect{false}}
+const ReducedAC = Union{Polar{true}, Rect{true}}
 
 # ── variables ────────────────────────────────────────────────────────────────
 
@@ -212,17 +262,38 @@ function add_voltage!(core, ::Rect, d)
     return core, (; vr, vim)
 end
 
-function add_generation!(core, ::Union{Polar,Rect}, d)
-    @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
-    @add_var(core, qg, length(d.gen); start = d.qg_start, lvar = d.qmin, uvar = d.qmax)
-    return core, (; pg, qg)
+# `reduced` decides three things, by dispatch: whether the branch flows are variables
+# (with their defining equations) or expressions of the voltages, whether an AC
+# formulation has the reactive generation `qg`, and so whether the reactive balance is an
+# equality or a range. Everything else is shared.
+function add_generation!(core, form, d)
+    core, P = add_active_generation!(core, form, d)
+    core, Q = add_reactive_generation!(core, form, d)
+    return core, (; P..., Q...)
 end
 
-function add_flows!(core, ::Union{Polar,Rect}, d)
+function add_active_generation!(core, form, d)
+    @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
+    return core, (; pg)
+end
+
+# The reactive generation is not in the objective and enters only the reactive balance of
+# its bus, so a reduced AC formulation has no `qg`: the reactive balance at a bus is the
+# range `Σ qmin ≤ qd - bs vm² + Σ flows ≤ Σ qmax` over the bus's generators (an equality
+# at a bus without one). The individual `qg` are any split of the bus total within their
+# bounds; `write_matpower_solution` splits it in proportion to the ranges.
+function add_reactive_generation!(core, ::FullAC, d)
+    @add_var(core, qg, length(d.gen); start = d.qg_start, lvar = d.qmin, uvar = d.qmax)
+    return core, (; qg)
+end
+add_reactive_generation!(core, ::Union{ReducedAC, DC}, d) = (core, (;))
+
+function add_flows!(core, ::FullAC, d)
     @add_var(core, p, length(d.arc); start = d.p_start, lvar = -d.rate_a, uvar = d.rate_a)
     @add_var(core, q, length(d.arc); start = d.q_start, lvar = -d.rate_a, uvar = d.rate_a)
     return core, (; p, q)
 end
+add_flows!(core, ::ReducedForm, d) = (core, (;))
 
 # ── the expressions that differ by formulation ──────────────────────────────
 
@@ -238,31 +309,41 @@ end
 @inline c_bal_q(::Polar, b, V) = c_reactive_power_balance_demand_polar(b, V.vm[b.i])
 @inline c_bal_q(::Rect, b, V) = c_reactive_power_balance_demand_rect(b, V.vr[b.i], V.vim[b.i])
 
-# The four AC branch flows, selected by a `Val` rather than by four more helper
-# names per formulation. This is the one place the merged form reads worse than
-# the duplicated one; it is eight one-line methods against eight inline
-# expressions, and it keeps `add_flow_constraints!` shared.
-@inline ac_flow(f, s::Symbol, b, F, V) = ac_flow(f, Val(s), b, F, V)
-@inline ac_flow(::Polar, ::Val{:ta}, b, F, V) =
-    c_to_active_power_flow_polar(b, F.p[b.f_idx], V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
-@inline ac_flow(::Polar, ::Val{:tr}, b, F, V) =
-    c_to_reactive_power_flow_polar(b, F.q[b.f_idx], V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
-@inline ac_flow(::Polar, ::Val{:fa}, b, F, V) =
-    c_from_active_power_flow_polar(b, F.p[b.t_idx], V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
-@inline ac_flow(::Polar, ::Val{:fr}, b, F, V) =
-    c_from_reactive_power_flow_polar(b, F.q[b.t_idx], V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
-@inline ac_flow(::Rect, ::Val{:ta}, b, F, V) =
-    c_to_active_power_flow_rect(b, F.p[b.f_idx], V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
-@inline ac_flow(::Rect, ::Val{:tr}, b, F, V) =
-    c_to_reactive_power_flow_rect(b, F.q[b.f_idx], V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
-@inline ac_flow(::Rect, ::Val{:fa}, b, F, V) =
-    c_from_active_power_flow_rect(b, F.p[b.t_idx], V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
-@inline ac_flow(::Rect, ::Val{:fr}, b, F, V) =
-    c_from_reactive_power_flow_rect(b, F.q[b.t_idx], V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
+# The four AC branch flows as expressions of the voltages, selected by a `Val`: `:ta`/`:tr`
+# the active/reactive flow at the from end, `:fa`/`:fr` at the to end.
+@inline ac_flow_expr(f, s::Symbol, b, V) = ac_flow_expr(f, Val(s), b, V)
+@inline ac_flow_expr(::Polar, ::Val{:ta}, b, V) =
+    to_active_power_flow_polar(b, V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
+@inline ac_flow_expr(::Polar, ::Val{:tr}, b, V) =
+    to_reactive_power_flow_polar(b, V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
+@inline ac_flow_expr(::Polar, ::Val{:fa}, b, V) =
+    from_active_power_flow_polar(b, V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
+@inline ac_flow_expr(::Polar, ::Val{:fr}, b, V) =
+    from_reactive_power_flow_polar(b, V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
+@inline ac_flow_expr(::Rect, ::Val{:ta}, b, V) =
+    to_active_power_flow_rect(b, V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
+@inline ac_flow_expr(::Rect, ::Val{:tr}, b, V) =
+    to_reactive_power_flow_rect(b, V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
+@inline ac_flow_expr(::Rect, ::Val{:fa}, b, V) =
+    from_active_power_flow_rect(b, V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
+@inline ac_flow_expr(::Rect, ::Val{:fr}, b, V) =
+    from_reactive_power_flow_rect(b, V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
+
+# A branch flow as the balance and the limits use it: the flow variable of a full
+# formulation, or the expression of a reduced one.
+@inline flow(f, s::Symbol, b, F, V) = flow(f, Val(s), b, F, V)
+@inline flow(::FullAC, ::Val{:ta}, b, F, V) = F.p[b.f_idx]
+@inline flow(::FullAC, ::Val{:tr}, b, F, V) = F.q[b.f_idx]
+@inline flow(::FullAC, ::Val{:fa}, b, F, V) = F.p[b.t_idx]
+@inline flow(::FullAC, ::Val{:fr}, b, F, V) = F.q[b.t_idx]
+@inline flow(f::ReducedAC, s::Val, b, F, V) = ac_flow_expr(f, s, b, V)
+
+# The flow equation of a full formulation: the flow variable minus its expression.
+@inline ac_flow(f, s::Symbol, b, F, V) = flow(f, s, b, F, V) - ac_flow_expr(f, s, b, V)
 
 # ── constraint groups ───────────────────────────────────────────────────────
 
-function add_flow_constraints!(core, form::Union{Polar,Rect}, d, V, F)
+function add_flow_constraints!(core, form::FullAC, d, V, F)
     @add_con(core, c_to_active_power_flow, ac_flow(form, :ta, b, F, V) for b in d.branch)
     @add_con(core, c_to_reactive_power_flow, ac_flow(form, :tr, b, F, V) for b in d.branch)
     @add_con(core, c_from_active_power_flow, ac_flow(form, :fa, b, F, V) for b in d.branch)
@@ -275,34 +356,55 @@ function add_flow_constraints!(core, form::Union{Polar,Rect}, d, V, F)
         c_from_reactive_power_flow,
     )
 end
+add_flow_constraints!(core, ::ReducedForm, d, V, F) = (core, (;))
 
 function add_balance!(core, form::Union{Polar,Rect}, d, V, G, F)
     @add_con(core, c_active_power_balance, c_bal_p(form, b, V) for b in d.bus)
-    @add_con(core, c_reactive_power_balance, c_bal_q(form, b, V) for b in d.bus)
-    @add_con!(core, c_active_power_balance, a.bus => F.p[a.i] for a in d.arc)
-    @add_con!(core, c_reactive_power_balance, a.bus => F.q[a.i] for a in d.arc)
+    core, c_reactive_power_balance = add_reactive_balance!(core, form, d, V)
+    @add_con!(core, c_active_power_balance, b.f_bus => flow(form, :ta, b, F, V) for b in d.branch)
+    @add_con!(core, c_active_power_balance, b.t_bus => flow(form, :fa, b, F, V) for b in d.branch)
+    @add_con!(core, c_reactive_power_balance, b.f_bus => flow(form, :tr, b, F, V) for b in d.branch)
+    @add_con!(core, c_reactive_power_balance, b.t_bus => flow(form, :fr, b, F, V) for b in d.branch)
     @add_con!(core, c_active_power_balance, g.bus => -G.pg[g.i] for g in d.gen)
-    @add_con!(core, c_reactive_power_balance, g.bus => -G.qg[g.i] for g in d.gen)
+    core = add_reactive_generation_terms!(core, form, c_reactive_power_balance, d, G)
     return core, (; c_active_power_balance, c_reactive_power_balance)
 end
 
-function add_extras!(core, ::Polar, d, V, F)
+# An equality with the reactive generation as a variable, a range over its limits without.
+function add_reactive_balance!(core, form::FullAC, d, V)
+    @add_con(core, c_reactive_power_balance, c_bal_q(form, b, V) for b in d.bus)
+    return core, c_reactive_power_balance
+end
+function add_reactive_balance!(core, form::ReducedAC, d, V)
+    @add_con(core, c_reactive_power_balance, c_bal_q(form, b, V) for b in d.bus;
+        lcon = d.bus_qmin, ucon = d.bus_qmax)
+    return core, c_reactive_power_balance
+end
+
+function add_reactive_generation_terms!(core, ::FullAC, c, d, G)
+    @add_con!(core, c, g.bus => -G.qg[g.i] for g in d.gen)
+    return core
+end
+add_reactive_generation_terms!(core, ::ReducedAC, c, d, G) = core
+
+function add_thermal_limits!(core, form, d, V, F)
     @add_con(core, c_from_thermal_limit,
-        c_thermal_limit(b, F.p[b.f_idx], F.q[b.f_idx]) for b in d.branch; lcon = d.branch_ninf)
+        c_thermal_limit(b, flow(form, :ta, b, F, V), flow(form, :tr, b, F, V)) for b in d.branch;
+        lcon = d.branch_ninf)
     @add_con(core, c_to_thermal_limit,
-        c_thermal_limit(b, F.p[b.t_idx], F.q[b.t_idx]) for b in d.branch; lcon = d.branch_ninf)
+        c_thermal_limit(b, flow(form, :fa, b, F, V), flow(form, :fr, b, F, V)) for b in d.branch;
+        lcon = d.branch_ninf)
     return core, (; c_from_thermal_limit, c_to_thermal_limit)
 end
 
-function add_extras!(core, ::Rect, d, V, F)
-    @add_con(core, c_from_thermal_limit,
-        c_thermal_limit(b, F.p[b.f_idx], F.q[b.f_idx]) for b in d.branch; lcon = d.branch_ninf)
-    @add_con(core, c_to_thermal_limit,
-        c_thermal_limit(b, F.p[b.t_idx], F.q[b.t_idx]) for b in d.branch; lcon = d.branch_ninf)
+add_extras!(core, form::Polar, d, V, F) = add_thermal_limits!(core, form, d, V, F)
+
+function add_extras!(core, form::Rect, d, V, F)
+    core, th = add_thermal_limits!(core, form, d, V, F)
     @add_con(core, c_voltage_magnitude,
         c_voltage_magnitude_rect(V.vr[b.i], V.vim[b.i]) for b in d.bus;
         lcon = d.vmin2, ucon = d.vmax2)
-    return core, (; c_from_thermal_limit, c_to_thermal_limit, c_voltage_magnitude)
+    return core, (; th..., c_voltage_magnitude)
 end
 
 # ── the spine ───────────────────────────────────────────────────────────────
@@ -344,7 +446,8 @@ The same recipe instantiates at any case; it is not consumed by the first use.
 # Arguments
 - `backend`: the array backend to build against. Default `nothing` (CPU).
 - `T`: the numeric type (default `Float64`).
-- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`.
+- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`;
+  `Polar(reduced = true)` and so on eliminate the branch flow variables (and in AC `qg`).
 - `user_callback`: user function that extends the model.
 """
 function opf_recipe(;
@@ -375,7 +478,8 @@ definition rather than two.
 - `filename::String`: Path to the data file.
 - `backend`: The solver backend to use. Default if nothing.
 - `T`: The numeric type to use (default is `Float64`).
-- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`.
+- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`;
+  `Polar(reduced = true)` and so on eliminate the branch flow variables (and in AC `qg`).
 - `user_callback`: User function that extends the model
 - `start`: Starting-point overrides; see [`opf_args`](@ref).
 - `kwargs...`: Additional keyword arguments passed to the model builder.
@@ -426,12 +530,7 @@ function add_voltage!(core, ::DC, d)
     return core, (; va)
 end
 
-function add_generation!(core, ::DC, d)
-    @add_var(core, pg, length(d.gen); start = d.pg_start, lvar = d.pmin, uvar = d.pmax)
-    return core, (; pg)
-end
-
-function add_flows!(core, ::DC, d)
+function add_flows!(core, ::DC{false}, d)
     @add_var(core, pf, length(d.branch); start = d.pf_start,
         lvar = -d.branch_rate_a, uvar = d.branch_rate_a)
     return core, (; pf)
@@ -443,7 +542,11 @@ end
 # the other formulations.
 @inline c_bal_p(::DC, b, V) = c_active_power_balance_dc(b)
 
-function add_flow_constraints!(core, ::DC, d, V, F)
+# The DC flow: the variable `pf`, or its expression of the angles.
+@inline flow(::DC{false}, ::Val{:dc}, br, F, V) = F.pf[br.i]
+@inline flow(::DC{true}, ::Val{:dc}, br, F, V) = active_power_flow_dc(br, V.va[br.f_bus], V.va[br.t_bus])
+
+function add_flow_constraints!(core, ::DC{false}, d, V, F)
     @add_con(core, c_ohms_law,
         c_ohms_law_dcopf(br, F.pf[br.i], V.va[br.f_bus], V.va[br.t_bus]) for br in d.branch)
     return core, (; c_ohms_law)
@@ -452,12 +555,19 @@ end
 function add_balance!(core, form::DC, d, V, G, F)
     @add_con(core, c_active_power_balance, c_bal_p(form, b, V) for b in d.bus)
     @add_con!(core, c_active_power_balance, g.bus => -G.pg[g.i] for g in d.gen)
-    @add_con!(core, c_active_power_balance, br.f_bus => F.pf[br.i] for br in d.branch)
-    @add_con!(core, c_active_power_balance, br.t_bus => -F.pf[br.i] for br in d.branch)
+    @add_con!(core, c_active_power_balance, br.f_bus => flow(form, :dc, br, F, V) for br in d.branch)
+    @add_con!(core, c_active_power_balance, br.t_bus => -flow(form, :dc, br, F, V) for br in d.branch)
     return core, (; c_active_power_balance)
 end
 
-add_extras!(core, ::DC, d, V, F) = (core, (;))
+add_extras!(core, ::DC{false}, d, V, F) = (core, (;))
+
+# The bound of the eliminated flow variable `pf`, as a constraint.
+function add_extras!(core, form::DC{true}, d, V, F)
+    @add_con(core, c_branch_flow_limit, flow(form, :dc, br, F, V) for br in d.branch;
+        lcon = -d.branch_rate_a, ucon = d.branch_rate_a)
+    return core, (; c_branch_flow_limit)
+end
 
 # ── DC entry points ─────────────────────────────────────────────────────────
 #

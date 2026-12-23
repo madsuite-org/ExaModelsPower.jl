@@ -15,10 +15,11 @@ A line about an OPF instance: the case it was built from, its buses, generators 
 branches, and its size. The signature of a report (`compile_all`'s `reports`).
 """
 function opf_report_instance(case_file::AbstractString, model::ExaModels.ExaModel)
-    nbus = _nblock(model, Val(:va))
+    # blocks every formulation has, reduced or not: one balance row per bus, one angle row
+    # per branch
+    nbus = _nblock(model, Val(:c_active_power_balance))
     ngen = _nblock(model, Val(:pg))
-    npf = _nblock(model, Val(:pf))               # DC: one flow per branch
-    nbranch = npf > 0 ? npf : _nblock(model, Val(:p)) ÷ 2   # AC: one per arc, two arcs a branch
+    nbranch = _nblock(model, Val(:c_phase_angle_diff))
     return basename(String(case_file)) * ": " * string(nbus) * " buses, " * string(ngen) *
         " generators, " * string(nbranch) * " branches; " * string(model.meta.nvar) *
         " variables, " * string(model.meta.ncon) * " constraints"

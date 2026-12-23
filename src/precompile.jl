@@ -94,7 +94,7 @@ function _precompile_workload(backend; T = nothing)
     _evaluate_callbacks(m)
     backend === nothing && build(case; backend)        # an explicit `backend = nothing`
     _call(dcopf_model, case; kw...)
-    for form in (Polar(), Rect(), DC())
+    for form in (Polar(), Rect(), DC(), Polar(reduced = true), Rect(reduced = true), DC(reduced = true))
         m = build(case; kw..., form)
         _evaluate_callbacks(m)
         isempty(kw) || build(case; form, kw...)
@@ -107,7 +107,7 @@ function _precompile_workload(backend; T = nothing)
     if backend !== nothing
         mktempdir() do dir
             large = _replicate_case(case, joinpath(dir, "case14x8.m"), 8)
-            for form in (Polar(), Rect(), DC())
+            for form in (Polar(), Rect(), DC(), Polar(reduced = true), Rect(reduced = true), DC(reduced = true))
                 _evaluate_callbacks(build(large; kw..., form))
             end
         end
