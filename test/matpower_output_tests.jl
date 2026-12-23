@@ -60,7 +60,9 @@ function test_matpower_output(case)
     # One generator and one branch out of service, so the zero rows are exercised.
     base_case = mp_edit(mp_edit(case, "gen", 5, 8, _ -> 0), "branch", 5, 11, _ -> 0)
     files = Dict{String,String}()
-    for (form_str, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()))
+    for (form_str, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()),
+                             ("polar full", Polar(reduced = false)), ("rect full", Rect(reduced = false)),
+                             ("dc full", DC(reduced = false)))
         @testset "matpower output, $form_str" begin
             out, vars, cons, r = mp_solved(base_case, form)
             files[form_str] = out
@@ -113,6 +115,14 @@ function test_matpower_output(case)
             @test mp_table(again, "bus") == bus
             @test mp_table(again, "gen") == gen
             @test mp_table(again, "branch") == branch
+        end
+    end
+    # A reduced model's flows, computed from the voltages, are the full model's flow variables.
+    for f in ("polar", "rect", "dc")
+        @testset "matpower output, $f reduced == full" begin
+            a, b = mp_table(files[f], "branch"), mp_table(files[f * " full"], "branch")
+            @test isapprox(reduce(vcat, (l[14:17] for l in a)), reduce(vcat, (l[14:17] for l in b)); atol = 1e-5)
+            @test isapprox(reduce(vcat, (l[18:21] for l in a)), reduce(vcat, (l[18:21] for l in b)); atol = 1e-3)
         end
     end
     @testset "matpower output, polar == rect" begin

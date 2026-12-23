@@ -27,16 +27,13 @@ function _use_results(case, form, m, vars, cons)
     zh = zeros(eltype(xh), length(xh))
     mktempdir() do dir
         out(name) = joinpath(dir, name)
-        # A `Reduced` model has no flow variables, which the MATPOWER writer needs.
-        form isa Reduced ||
-            call(write_matpower_solution, out("solution.m"), case, vars, cons, xh, yh, zh, zh;
-                 form, objective = 0.0, status = "LOCALLY_SOLVED")
+        call(write_matpower_solution, out("solution.m"), case, vars, cons, xh, yh, zh, zh;
+             form, objective = 0.0, status = "LOCALLY_SOLVED")
         # The forms that take the model, as a compiled (CPU) library carries them. They
         # pass `x` to the model, so on a GPU they would need device arrays.
         if x isa Array
-            form isa Reduced ||
-                call(write_matpower_solution, out("model.m"), case, m, xh, yh, zh, zh;
-                     objective = 0.0, status = "LOCALLY_SOLVED")
+            call(write_matpower_solution, out("model.m"), case, m, xh, yh, zh, zh;
+                 objective = 0.0, status = "LOCALLY_SOLVED")
             call(write_violations, out("violations.csv"), case, m, xh, yh, zh, zh)
             call(write_case_start, out("start.txt"), case, m, xh, yh, zh, zh)
         end
@@ -97,7 +94,7 @@ function _precompile_workload(backend; T = nothing)
     _evaluate_callbacks(m)
     backend === nothing && build(case; backend)        # an explicit `backend = nothing`
     _call(dcopf_model, case; kw...)
-    for form in (Polar(), Rect(), DC(), Reduced(Polar()), Reduced(Rect()), Reduced(DC()))
+    for form in (Polar(), Rect(), DC(), Polar(reduced = false), Rect(reduced = false), DC(reduced = false))
         m = build(case; kw..., form)
         _evaluate_callbacks(m)
         isempty(kw) || build(case; form, kw...)
@@ -110,7 +107,7 @@ function _precompile_workload(backend; T = nothing)
     if backend !== nothing
         mktempdir() do dir
             large = _replicate_case(case, joinpath(dir, "case14x8.m"), 8)
-            for form in (Polar(), Rect(), DC())
+            for form in (Polar(), Rect(), DC(), Polar(reduced = false), Rect(reduced = false), DC(reduced = false))
                 _evaluate_callbacks(build(large; kw..., form))
             end
         end

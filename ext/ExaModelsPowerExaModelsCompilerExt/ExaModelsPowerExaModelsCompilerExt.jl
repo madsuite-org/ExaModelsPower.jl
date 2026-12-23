@@ -25,12 +25,17 @@ function _emp_models(case::AbstractString; T = Float64, N = length(ExaModelsPowe
     multi(form) = (ExaModelsPower.mpopf_recipe(; N = N, form = form, T = T)[1],
                    ExaModelsPower.mpopf_args_default, case)
     return [
-        :acp   => static(ExaModelsPower.Polar()),
-        :acr   => static(ExaModelsPower.Rect()),
-        :dcp   => static(ExaModelsPower.DC()),
-        :mpacp => multi(ExaModelsPower.Polar()),
-        :mpacr => multi(ExaModelsPower.Rect()),
-        :mpdcp => multi(ExaModelsPower.DC()),
+        # `acp`, `acr`, `dcp` keep the branch flow variables, as before `reduced`;
+        # `acpr`, `acrr`, `dcpr` are the reduced forms
+        :acp   => static(ExaModelsPower.Polar(reduced = false)),
+        :acr   => static(ExaModelsPower.Rect(reduced = false)),
+        :dcp   => static(ExaModelsPower.DC(reduced = false)),
+        :acpr  => static(ExaModelsPower.Polar()),
+        :acrr  => static(ExaModelsPower.Rect()),
+        :dcpr  => static(ExaModelsPower.DC()),
+        :mpacp => multi(ExaModelsPower.Polar(reduced = false)),
+        :mpacr => multi(ExaModelsPower.Rect(reduced = false)),
+        :mpdcp => multi(ExaModelsPower.DC(reduced = false)),
     ]
 end
 
@@ -84,10 +89,10 @@ function ExaModelsCompiler.compile_all(
     writers = [name => (:matpower => ExaModelsPower.write_matpower_solution,
                         :violations => ExaModelsPower.write_violations,
                         :start => ExaModelsPower.write_case_start)
-               for name in (:acp, :acr, :dcp) if name in names]
+               for name in (:acp, :acr, :dcp, :acpr, :acrr, :dcpr) if name in names]
     # reports (text before and after a solve, which `cnlp solve` prints), when this
     # ExaModelsCompiler compiles them
-    statics = [name for name in (:acp, :acr, :dcp) if name in names]
+    statics = [name for name in (:acp, :acr, :dcp, :acpr, :acrr, :dcpr) if name in names]
     if hasmethod(ExaModelsCompiler.compile_library, Tuple{String, Vararg{Pair{Symbol}}}, (:reports,))
         reports = [name => (instance = ExaModelsPower.opf_report_instance,
                             solution = ExaModelsPower.opf_report_solution) for name in statics]

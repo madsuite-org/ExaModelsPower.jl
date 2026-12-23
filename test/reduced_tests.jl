@@ -1,13 +1,15 @@
-# Reduced(form): the formulation without branch flow variables. Its constraints, at a
+# reduced = true (the default): the formulation without branch flow variables. Its constraints, at a
 # solution of `form` with the flow variables dropped, take the values of the constraints
 # of `form`; and it solves to the optimum of `form`.
 _blk(b, v) = v[(b.offset + 1):(b.offset + ExaModels.total(b.size))]
 
 function test_reduced(case)
-    for (name, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()))
-        @testset "Reduced($name)" begin
-            m, v, c = opf_model(case; form)
-            mr, vr, cr = opf_model(case; form = Reduced(form))
+    for (name, full, reduced) in (("polar", Polar(reduced = false), Polar()), ("rect", Rect(reduced = false), Rect()),
+                                  ("dc", DC(reduced = false), DC()))
+        @testset "reduced == full, $name" begin
+            form = full
+            m, v, c = opf_model(case; form = full)
+            mr, vr, cr = opf_model(case; form = reduced)
             flows = form isa DC ? (:pf,) : (:p, :q)
             nflow = sum(k -> ExaModels.total(getfield(v, k).size), flows)
             @test !any(k -> hasfield(typeof(vr), k), flows)
@@ -41,8 +43,6 @@ function test_reduced(case)
             @test all(w -> 0 <= w < 1e-6, opf_violations(mr, rr.solution))
 
             @test length(case_start(case, mr)) == mr.meta.nvar
-            @test_throws ArgumentError write_matpower_solution(tempname(), case, mr, rr.solution,
-                rr.multipliers, rr.multipliers_L, rr.multipliers_U)
         end
     end
 end

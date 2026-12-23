@@ -103,7 +103,7 @@ function c_voltage_magnitude_rect(vr, vim)
 end
 
 # The branch flows as expressions of the voltages, for a formulation without flow
-# variables (`Reduced`): each `c_*_power_flow_*` above is the flow variable minus the
+# variables (`reduced = true`): each `c_*_power_flow_*` above is the flow variable minus the
 # matching expression here.
 function to_active_power_flow_polar(b, vm_f, vm_t, va_f, va_t)
     return b.c5 * vm_f^2 +
@@ -218,7 +218,7 @@ function c_ohms_law_dcopf(br, pf, va_f, va_t)
     return -b_val * (va_f - va_t) - pf
 end
 
-# The DC branch flow as an expression of the angles, for `Reduced(DC())`:
+# The DC branch flow as an expression of the angles, for `DC(reduced = true)`:
 # `c_ohms_law_dcopf(br, pf, va_f, va_t)` is this expression minus `pf`.
 function active_power_flow_dc(br, va_f, va_t)
     r2_x2 = br.br_r^2 + br.br_x^2

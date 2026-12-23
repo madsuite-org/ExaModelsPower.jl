@@ -27,7 +27,7 @@ import ExaModels: NLPModels
 BACKEND
 case = joinpath(pkgdir(ExaModelsPower), "data", "pglib_opf_case14_ieee.m")
 mktempdir() do dir
-    for form in (Polar(), Rect(), DC())
+    for form in (Polar(), Rect(), DC(), Polar(reduced = false), Rect(reduced = false), DC(reduced = false))
         m, vars, cons = opf_model(case; form, kw...)
         m, vars, cons = opf_model(case; kw..., form)
         x = NLPModels.get_x0(m)
@@ -38,17 +38,6 @@ mktempdir() do dir
         y, z = zeros(eltype(xh), NLPModels.get_ncon(m)), zeros(eltype(xh), length(xh))
         write_matpower_solution(joinpath(dir, "solution.m"), case, vars, cons, xh, y, z, z;
                                 form, objective = 0.0, status = "LOCALLY_SOLVED")
-        opf_violations(m, x)
-        case_start(case, m)
-    end
-    # Reduced: no flow variables, so no MATPOWER solution to write
-    for form in (Reduced(Polar()), Reduced(Rect()), Reduced(DC()))
-        m, vars, cons = opf_model(case; form, kw...)
-        m, vars, cons = opf_model(case; kw..., form)
-        x = NLPModels.get_x0(m)
-        NLPModels.obj(m, x)
-        NLPModels.grad!(m, x, similar(x))
-        NLPModels.cons!(m, x, similar(x, NLPModels.get_ncon(m)))
         opf_violations(m, x)
         case_start(case, m)
     end

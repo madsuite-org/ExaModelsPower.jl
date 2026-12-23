@@ -3,7 +3,8 @@
 function test_case_start(case)
     for (name, form, blocks) in (("polar", Polar(), (:va, :vm, :pg, :qg)),
                                  ("rect", Rect(), (:vr, :vim, :pg, :qg)),
-                                 ("dc", DC(), (:va, :pg)))
+                                 ("dc", DC(), (:va, :pg)),
+                                 ("polar full", Polar(reduced = false), (:va, :vm, :pg, :qg)))
         @testset "case start, $name" begin
             m, v, c = opf_model(case; form)
             r = madnlp(m; print_level = MadNLP.ERROR, tol = 1e-8)
@@ -16,10 +17,11 @@ function test_case_start(case)
             for b in blocks
                 @test blk(wv[b], ws.meta.x0) ≈ blk(v[b], r.solution) rtol = 1e-10 atol = 1e-12
             end
-            # The other blocks (the flows) keep the default start.
+            # The other blocks (the flows, which a reduced form does not have) keep the
+            # default start.
             flat, _, _ = opf_model(sol; form)
             others = setdiff(keys(wv), blocks)
-            @test !isempty(others)
+            @test isempty(others) == (form isa ExaModelsPower.ReducedForm)
             for b in others
                 @test blk(wv[b], ws.meta.x0) == blk(wv[b], flat.meta.x0)
             end
@@ -50,7 +52,7 @@ end
 # case_start places the same values for a model on another backend (a GPU), and returns a
 # host Vector.
 function test_case_start_backend(case, backend)
-    for form in (Polar(), Rect(), DC())
+    for form in (Polar(), Rect(), DC(), Polar(reduced = false))
         m, _, _ = opf_model(case; form)
         mb, _, _ = opf_model(case; form, backend)
         s = case_start(case, mb)

@@ -67,10 +67,15 @@ mp_stor_test_cases = [("../data/pglib_opf_case3_lmbd_mod.m", "case3", "../data/c
                         ("../data/pglib_opf_case5_pjm_mod.m", "case5", "../data/case5_5split.Pd", "../data/case5_5split.Qd",
                         true_sol_case5_curve_stor, true_sol_case5_curve_stor_func, true_sol_case5_pregen_stor, true_sol_case5_pregen_stor_func)]
 
-static_forms = [("rect", Rect(), ACRPowerModel, test_rect_voltage),
-                ("polar", Polar(), ACPPowerModel, test_polar_voltage)]
+# The full forms are the ones solved against PowerModels: their flow variables are compared
+# with PowerModels' branch flows. The reduced forms (the default) are checked by their
+# callbacks, and against the full forms in reduced_tests.jl.
+static_forms = [("rect", Rect(reduced = false), ACRPowerModel, test_rect_voltage),
+                ("polar", Polar(reduced = false), ACPPowerModel, test_polar_voltage),
+                ("rect reduced", Rect(), ACRPowerModel, test_rect_voltage),
+                ("polar reduced", Polar(), ACPPowerModel, test_polar_voltage)]
 
-mp_forms = [("rect", Rect()), ("polar", Polar())]
+mp_forms = [("rect", Rect(reduced = false)), ("polar", Polar(reduced = false))]
 
 function example_func(d, srating)
     return d + 20/srating*d^2

@@ -180,39 +180,47 @@ end
 """
     OPFForm
 
-The formulation a model is built in: [`Polar`](@ref), [`Rect`](@ref),
-[`DC`](@ref), or [`Reduced`](@ref) of an AC one. Passed as an instance — `opf_model(file; form = Rect())` — so the
-choice is part of the TYPE the compiler sees. (Symbols were the pre-0.4
+The formulation a model is built in: [`Polar`](@ref), [`Rect`](@ref) or
+[`DC`](@ref), each with or without branch flow variables (`reduced`). Passed as an
+instance — `opf_model(file; form = Rect())` — so the choice is part of the TYPE the compiler sees. (Symbols were the pre-0.4
 spelling; they made every call through them type-unstable and are gone.)
 """
 abstract type OPFForm end
 
-"Polar-voltage AC: variables `va`, `vm`."
-struct Polar <: OPFForm end
+"""
+    Polar(; reduced = true)
 
-"Rectangular-voltage AC: variables `vr`, `vim`, plus the voltage-magnitude rows."
-struct Rect <: OPFForm end
-
-"The DC linearization: `va` only, flows per branch, no reactive half."
-struct DC <: OPFForm end
+Polar-voltage AC: variables `va`, `vm`. With `reduced = true` (the default) the branch
+flows are expressions of the voltages in the power balance and the thermal limits; with
+`reduced = false` they are variables `p`, `q`, defined by equality constraints. The two
+have the same optimum; the reduced model has `2 × (number of arcs)` fewer variables and
+equality constraints, and denser thermal-limit rows.
+"""
+struct Polar{R} <: OPFForm end
+Polar(; reduced::Bool = true) = Polar{reduced}()
 
 """
-    Reduced(form)
+    Rect(; reduced = true)
 
-The formulation `form` (`Polar()`, `Rect()` or `DC()`) with the branch flows eliminated:
-no flow variables and no flow equations. The flow enters the power balance and the flow
-limit as an expression of the voltages (of the angles in `DC()`). The optimum is the one of
-`form`. In `Polar()` and `Rect()` the model has `2 × (number of arcs)` fewer variables and
-equality constraints, at the cost of denser thermal-limit rows; in `DC()` it has one
-variable fewer per branch, and the flow bound becomes a linear constraint on the angles.
-
-```julia
-opf_model("pglib_opf_case118_ieee.m"; form = Reduced(Polar()))
-```
+Rectangular-voltage AC: variables `vr`, `vim`, plus the voltage-magnitude rows. `reduced`
+as in [`Polar`](@ref).
 """
-struct Reduced{F <: Union{Polar, Rect, DC}} <: OPFForm
-    form::F
-end
+struct Rect{R} <: OPFForm end
+Rect(; reduced::Bool = true) = Rect{reduced}()
+
+"""
+    DC(; reduced = true)
+
+The DC linearization: `va` only, no reactive half. With `reduced = true` (the default) the
+branch flow is an expression of the angles and its bound a linear constraint
+(`c_branch_flow_limit`); with `reduced = false` it is a variable `pf` per branch, defined
+by Ohm's law.
+"""
+struct DC{R} <: OPFForm end
+DC(; reduced::Bool = true) = DC{reduced}()
+
+# The formulations whose branch flows are expressions rather than variables.
+const ReducedForm = Union{Polar{true}, Rect{true}, DC{true}}
 
 
 
@@ -278,7 +286,7 @@ end
 @inline ac_flow(::Rect, ::Val{:fr}, b, F, V) =
     c_from_reactive_power_flow_rect(b, F.q[b.t_idx], V.vr[b.f_bus], V.vr[b.t_bus], V.vim[b.f_bus], V.vim[b.t_bus])
 
-# The flows of a `Reduced` formulation, as expressions of the voltages.
+# The flows of a reduced formulation, as expressions of the voltages.
 @inline ac_flow_expr(f, s::Symbol, b, V) = ac_flow_expr(f, Val(s), b, V)
 @inline ac_flow_expr(::Polar, ::Val{:ta}, b, V) =
     to_active_power_flow_polar(b, V.vm[b.f_bus], V.vm[b.t_bus], V.va[b.f_bus], V.va[b.t_bus])
@@ -363,11 +371,11 @@ function build_opf(core, form::OPFForm, data, user_callback, ::Type{T}) where {T
     return core, (; vars..., vars2...), (; cons..., cons2...)
 end
 
-# `Reduced` has its own body rather than methods of the spine's steps: a spine step that
-# returned no flow variables would let the compiler consider the other formulations'
-# balance constraints with an empty flow tuple, and compile them at run time.
-function build_opf(core, form::Reduced, data, user_callback, ::Type{T}) where {T}
-    f = form.form
+# A reduced formulation has its own body rather than methods of the spine's steps: a
+# spine step that returned no flow variables would let the compiler consider the full
+# formulations' balance constraints with an empty flow tuple, and compile them at run time.
+function build_opf(core, form::ReducedForm, data, user_callback, ::Type{T}) where {T}
+    f = form
     core, V = add_voltage!(core, f, data)
     core, G = add_generation!(core, f, data)
 

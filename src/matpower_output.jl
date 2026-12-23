@@ -8,7 +8,8 @@
 
 Write the OPF solution `x` of the model `opf_model(case_file; form)` as a
 solved MATPOWER case to `out` (a path or an `IO`), for `form = Polar()`,
-`Rect()` or `DC()`.
+`Rect()` or `DC()`, reduced or not; for a reduced formulation the branch flows are computed
+from the voltages.
 
 `vars` and `cons` are the variable and constraint handles `opf_model` returns,
 `y` the constraint multipliers, and `zl`, `zu` the lower and upper bound
@@ -57,15 +58,14 @@ end
 
 # The formulation a model was built with, by dispatch on its voltage block:
 # `vm` (polar), `vr` (rectangular), or neither (DC).
-# A model without its flow variables (`p` in AC, `pf` in DC) is `Reduced`.
+# The formulation a model was built with, by dispatch on its blocks: the voltages
+# `vm` (polar), `vr` (rectangular) or neither (DC), and whether it has flow variables
+# (`p` in AC, `pf` in DC) or is reduced.
 _mp_form(r::NamedTuple) = _mp_form(Val(hasfield(typeof(r), :vm)), Val(hasfield(typeof(r), :vr)),
                                    Val(hasfield(typeof(r), :p) || hasfield(typeof(r), :pf)))
-_mp_form(::Val{true}, ::Val{false}, ::Val{true}) = Polar()
-_mp_form(::Val{false}, ::Val{true}, ::Val{true}) = Rect()
-_mp_form(::Val{false}, ::Val{false}, ::Val{true}) = DC()
-_mp_form(::Val{true}, ::Val{false}, ::Val{false}) = Reduced(Polar())
-_mp_form(::Val{false}, ::Val{true}, ::Val{false}) = Reduced(Rect())
-_mp_form(::Val{false}, ::Val{false}, ::Val{false}) = Reduced(DC())
+_mp_form(::Val{true}, ::Val{false}, ::Val{F}) where {F} = Polar{!F}()
+_mp_form(::Val{false}, ::Val{true}, ::Val{F}) where {F} = Rect{!F}()
+_mp_form(::Val{false}, ::Val{false}, ::Val{F}) where {F} = DC{!F}()
 
 function write_matpower_solution(
     io::IO, case_file::AbstractString, vars, cons, x, y, zl, zu;
@@ -73,7 +73,7 @@ function write_matpower_solution(
 )
     lines = _mp_readlines(_mp_case_path(case_file))
     base = _mp_base_mva(lines)
-    s = _mp_columns(form, vars, cons, x, y, zl, zu, base)
+    s = _mp_columns(form, vars, cons, x, y, zl, zu, base, _mp_branches(form, case_file))
     degree = π / 180
 
     println(io, "%% Solved by ExaModelsPower: objective = ", objective, ", status = ", status)
@@ -148,17 +148,29 @@ _mp_blk(v, a) = view(a, (v.offset + 1):(v.offset + ExaModels.total(v.size)))
 # The result columns of a solution, per active bus, generator and branch, in the
 # units MATPOWER reports them in, except powers (p.u., scaled when written) and
 # angles (radians).
-_mp_columns(::Reduced, vars, cons, x, y, zl, zu, base) = throw(ArgumentError(
-    "write_matpower_solution does not support a Reduced formulation: it has no branch flow variables to write"))
+# The branches of the case, as the model reads them, for a reduced formulation, whose
+# flows are computed from the voltages; `nothing` for one with flow variables.
+_mp_branches(::OPFForm, case_file) = nothing
+_mp_branches(::ReducedForm, case_file) = collect(only(opf_args(case_file, Float64, nothing)).branch)
 
-function _mp_columns(form::Union{Polar,Rect}, vars, cons, x, y, zl, zu, base)
+# The flows at both ends of each branch (arc l is the from end of branch l, arc
+# l + nbranch the to end), from the flow variables or from the voltages.
+_mp_flows(::Union{Polar{false},Rect{false}}, vars, x, br) = (_mp_blk(vars.p, x), _mp_blk(vars.q, x))
+function _mp_flows(form::Union{Polar{true},Rect{true}}, vars, x, br)
+    V = form isa Polar ? (; vm = collect(_mp_blk(vars.vm, x)), va = collect(_mp_blk(vars.va, x))) :
+                         (; vr = collect(_mp_blk(vars.vr, x)), vim = collect(_mp_blk(vars.vim, x)))
+    expr(s, b) = ac_flow_expr(form, s, b, V)
+    return [[expr(:ta, b) for b in br]; [expr(:fa, b) for b in br]],
+           [[expr(:tr, b) for b in br]; [expr(:fr, b) for b in br]]
+end
+
+function _mp_columns(form::Union{Polar,Rect}, vars, cons, x, y, zl, zu, base, br)
     blk = _mp_blk
     vm, va, mu_vmax, mu_vmin = _mp_voltages(form, vars, cons, x, y, zl, zu)
     lam_p = blk(cons.c_active_power_balance, y) ./ base
     lam_q = blk(cons.c_reactive_power_balance, y) ./ base
 
-    # Arc l is the from end of branch l, arc l + nbranch the to end.
-    p, q = blk(vars.p, x), blk(vars.q, x)
+    p, q = _mp_flows(form, vars, x, br)
     nbr = length(p) ÷ 2
     f, t = 1:nbr, (nbr + 1):(2nbr)
     # p² + q² ≤ rate²: d/drate of the squared limit is 2 rate, and where the
@@ -195,11 +207,12 @@ function _mp_voltages(::Rect, vars, cons, x, y, zl, zu)
     return vm, atan.(vim, vr), max.(lv, 0) .* 2 .* vm, max.(.-lv, 0) .* 2 .* vm
 end
 
-function _mp_columns(::DC, vars, cons, x, y, zl, zu, base)
+function _mp_columns(form::DC, vars, cons, x, y, zl, zu, base, br)
     blk = _mp_blk
     va = collect(blk(vars.va, x))
     pg = collect(blk(vars.pg, x))
-    pf = collect(blk(vars.pf, x))
+    pf = _mp_dc_flow(form, vars, x, va, br)
+    mu_sf, mu_st = _mp_dc_flow_multipliers(form, vars, cons, y, zl, zu, base)
     lang = blk(cons.c_phase_angle_diff, y)
     degree = π / 180
     return (;
@@ -211,9 +224,20 @@ function _mp_columns(::DC, vars, cons, x, y, zl, zu, base)
         mu_qmax = zeros(length(pg)), mu_qmin = zeros(length(pg)),
         # -rate ≤ pf ≤ rate: the upper bound limits the from-to flow.
         pf, qf = zeros(length(pf)), pt = .-pf, qt = zeros(length(pf)),
-        mu_sf = blk(vars.pf, zu) ./ base, mu_st = blk(vars.pf, zl) ./ base,
+        mu_sf, mu_st,
         mu_angmin = max.(.-lang, 0) .* degree, mu_angmax = max.(lang, 0) .* degree,
     )
+end
+
+# The DC flow and the multipliers of its limit in the from-to and to-from direction: the
+# variable `pf` and its bounds, or the expression and the two sides of the flow-limit row.
+_mp_dc_flow(::DC{false}, vars, x, va, br) = collect(_mp_blk(vars.pf, x))
+_mp_dc_flow(::DC{true}, vars, x, va, br) = [active_power_flow_dc(b, va[b.f_bus], va[b.t_bus]) for b in br]
+_mp_dc_flow_multipliers(::DC{false}, vars, cons, y, zl, zu, base) =
+    (_mp_blk(vars.pf, zu) ./ base, _mp_blk(vars.pf, zl) ./ base)
+function _mp_dc_flow_multipliers(::DC{true}, vars, cons, y, zl, zu, base)
+    l = _mp_blk(cons.c_branch_flow_limit, y)
+    return max.(l, 0) ./ base, max.(.-l, 0) ./ base
 end
 
 # A name that is not a file is a PGLib case, as `opf_args` reads it.

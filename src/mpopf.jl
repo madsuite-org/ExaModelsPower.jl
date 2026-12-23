@@ -366,6 +366,8 @@ end
 # through the index arithmetic below unchanged.
 function build_mpopf_body(core, form, data, N, Nbus, user_callback, ::Type{T} = Float64;
                           storage_complementarity_constraint = false, has_storage = true) where {T}
+    form isa ReducedForm && throw(ArgumentError(
+        "multi-period models keep the branch flow variables: use $(nameof(typeof(form)))(reduced = false)"))
     core, vars, cons = build_base_mpopf(core, form, data, N)
     core, vars, cons = add_mpopf_cons(core, form, data, N, Nbus, vars, cons, T)
     if has_storage
@@ -386,7 +388,7 @@ how many variable blocks there are — so a compiled library is per-(N, curve,
 storage-shape). The network size is NOT: the bus axis is the extent of the
 data, so one recipe instantiates any case. Close it with [`mpopf_args`](@ref).
 """
-function mpopf_recipe(; N, has_storage = false, form::OPFForm = Polar(), backend = nothing,
+function mpopf_recipe(; N, has_storage = false, form::OPFForm = Polar(reduced = false), backend = nothing,
                       T = Float64, user_callback = dummy_extension,
                       storage_complementarity_constraint = false)
     core, data = ExaCore(T; backend = backend, nargs = Val(1))
@@ -395,6 +397,8 @@ function mpopf_recipe(; N, has_storage = false, form::OPFForm = Polar(), backend
 end
 
 function build_mpopf(data, Nbus, N, form, user_callback; backend = nothing, T = Float64, storage_complementarity_constraint = false, kwargs...)
+    form isa ReducedForm && throw(ArgumentError(
+        "multi-period models keep the branch flow variables: use $(nameof(typeof(form)))(reduced = false)"))
     core = ExaCore(T; backend = backend)
 
     core, vars, cons = build_base_mpopf(core, form, data, N)
@@ -631,7 +635,7 @@ function mpopf_model(
     N = length(curve),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(),
+    form::OPFForm = Polar(reduced = false),
     T = Float64,
     storage_complementarity_constraint = false,
     user_callback = dummy_extension,
@@ -653,7 +657,7 @@ function mpopf_model(
     N = size(pd, 2),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(),
+    form::OPFForm = Polar(reduced = false),
     T = Float64,
     storage_complementarity_constraint = false,
     user_callback = dummy_extension,
@@ -676,7 +680,7 @@ function mpopf_model(
     N = length(curve),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(),
+    form::OPFForm = Polar(reduced = false),
     T = Float64,
     user_callback = dummy_extension,
     kwargs...,
@@ -697,7 +701,7 @@ function mpopf_model(
     N = size(pd, 2),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(),
+    form::OPFForm = Polar(reduced = false),
     T = Float64,
     storage_complementarity_constraint = false,
     user_callback = dummy_extension,
