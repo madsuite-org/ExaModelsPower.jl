@@ -144,8 +144,9 @@ model, vars, cons = mpopf_model("pglib_opf_case3_lmbd.m", curve; user_callback =
 
 ## Compiled library
 
-The OPF models (`acp`, `acr`, `dcp`, and the multi-period `mpacp`, `mpacr`, `mpdcp`) are
-also published as one compiled shared library implementing the
+The OPF models (`acp`, `acr`, `dcp`, and the multi-period `mpacp`, `mpacr`, `mpdcp`, with the
+branch flow variables; `acpr`, `acrr`, `dcpr`, `mpacpr`, `mpacrr`, `mpdcpr`, the reduced
+forms) are also published as one compiled shared library implementing the
 [cnlp ABI](https://cnlplib.madsuite.org), with CPU and CUDA evaluation and no Julia needed
 to use it. Each model is instantiated from a MATPOWER case file, and the static models
 write MATPOWER solutions. Each push to `main` updates the `nightly` release, and each

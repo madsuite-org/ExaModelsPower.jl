@@ -25,8 +25,8 @@ function _emp_models(case::AbstractString; T = Float64, N = length(ExaModelsPowe
     multi(form) = (ExaModelsPower.mpopf_recipe(; N = N, form = form, T = T)[1],
                    ExaModelsPower.mpopf_args_default, case)
     return [
-        # `acp`, `acr`, `dcp` keep the branch flow variables, as before `reduced`;
-        # `acpr`, `acrr`, `dcpr` are the reduced forms
+        # `acp`, `acr`, `dcp` (and their multi-period `mp*`) keep the branch flow
+        # variables, as before `reduced`; the names ending in `r` are the reduced forms
         :acp   => static(ExaModelsPower.Polar(reduced = false)),
         :acr   => static(ExaModelsPower.Rect(reduced = false)),
         :dcp   => static(ExaModelsPower.DC(reduced = false)),
@@ -36,6 +36,9 @@ function _emp_models(case::AbstractString; T = Float64, N = length(ExaModelsPowe
         :mpacp => multi(ExaModelsPower.Polar(reduced = false)),
         :mpacr => multi(ExaModelsPower.Rect(reduced = false)),
         :mpdcp => multi(ExaModelsPower.DC(reduced = false)),
+        :mpacpr => multi(ExaModelsPower.Polar()),
+        :mpacrr => multi(ExaModelsPower.Rect()),
+        :mpdcpr => multi(ExaModelsPower.DC()),
     ]
 end
 
