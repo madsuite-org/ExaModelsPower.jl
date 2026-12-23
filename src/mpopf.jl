@@ -645,8 +645,8 @@ Construct a multi-period AC optimal power flow (MPOPF) model using different for
 - `N::Int`: Number of time periods (inferred if not provided).
 - `corrective_action_ratio::Float64`: Ratio of corrective power action allowed (default = 0.1).
 - `backend`: Optimization solver backend (deault = nothing).
-- `form::OPFForm`: the formulation — `Polar()` (default), `Rect()` or `DC()`, reduced unless
-  given `reduced = false` (see [`Polar`](@ref)).
+- `form::OPFForm`: the formulation — `Polar()` (default), `Rect()` or `DC()`; `reduced = true`
+  eliminates the branch flow variables (see [`Polar`](@ref)).
 - `T::Type`: Floating-point type for numeric variables (default = `Float64`).
 - `storage_complementarity_constraint::Bool`: Whether to enforce complementarity for storage (only for some methods, default = false).
 - `user_callback`: User function that extends the model

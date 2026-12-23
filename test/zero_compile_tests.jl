@@ -27,7 +27,7 @@ import ExaModels: NLPModels
 BACKEND
 case = joinpath(pkgdir(ExaModelsPower), "data", "pglib_opf_case14_ieee.m")
 mktempdir() do dir
-    for form in (Polar(), Rect(), DC(), Polar(reduced = false), Rect(reduced = false), DC(reduced = false))
+    for form in (Polar(), Rect(), DC(), Polar(reduced = true), Rect(reduced = true), DC(reduced = true))
         m, vars, cons = opf_model(case; form, kw...)
         m, vars, cons = opf_model(case; kw..., form)
         x = NLPModels.get_x0(m)

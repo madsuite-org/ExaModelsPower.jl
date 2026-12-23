@@ -60,7 +60,7 @@ function test_matpower_output(case)
     # One generator and one branch out of service, so the zero rows are exercised.
     base_case = mp_edit(mp_edit(case, "gen", 5, 8, _ -> 0), "branch", 5, 11, _ -> 0)
     files = Dict{String,String}()
-    for (form_str, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()),
+    for (form_str, form) in (("polar", Polar(reduced = true)), ("rect", Rect(reduced = true)), ("dc", DC(reduced = true)),
                              ("polar full", Polar(reduced = false)), ("rect full", Rect(reduced = false)),
                              ("dc full", DC(reduced = false)))
         @testset "matpower output, $form_str" begin
