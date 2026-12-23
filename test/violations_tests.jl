@@ -1,7 +1,9 @@
 # opf_violations: zero (to the solver's tolerance) at a solution, and each group measures
 # its own blocks, which a perturbation of one block shows.
 function test_violations(case)
-    for (name, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()))
+    for (name, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()),
+                         ("polar full", Polar(reduced = false)), ("rect full", Rect(reduced = false)),
+                         ("dc full", DC(reduced = false)))
         @testset "violations, $name" begin
             m, vars, cons = opf_model(case; form)
             r = madnlp(m; print_level = MadNLP.ERROR, tol = 1e-8)

@@ -14,6 +14,7 @@ include("matpower_output_tests.jl")
 include("violations_tests.jl")
 include("case_start_tests.jl")
 include("zero_compile_tests.jl")
+include("reduced_tests.jl")
 
 # CI runs each backend, and the GOC3 smoke test, as a separate job, so the wall clock is
 # the slowest of them rather than their sum (they were 13.0, 14.8, 21.5 and 74.9 min in run
@@ -66,10 +67,16 @@ mp_stor_test_cases = [("../data/pglib_opf_case3_lmbd_mod.m", "case3", "../data/c
                         ("../data/pglib_opf_case5_pjm_mod.m", "case5", "../data/case5_5split.Pd", "../data/case5_5split.Qd",
                         true_sol_case5_curve_stor, true_sol_case5_curve_stor_func, true_sol_case5_pregen_stor, true_sol_case5_pregen_stor_func)]
 
-static_forms = [("rect", Rect(), ACRPowerModel, test_rect_voltage),
-                ("polar", Polar(), ACPPowerModel, test_polar_voltage)]
+# The full forms are the ones solved against PowerModels: their flow variables are compared
+# with PowerModels' branch flows. The reduced forms (the default) are checked by their
+# callbacks, and against the full forms in reduced_tests.jl.
+static_forms = [("rect", Rect(reduced = false), ACRPowerModel, test_rect_voltage),
+                ("polar", Polar(reduced = false), ACPPowerModel, test_polar_voltage),
+                ("rect reduced", Rect(), ACRPowerModel, test_rect_voltage),
+                ("polar reduced", Polar(), ACPPowerModel, test_polar_voltage)]
 
-mp_forms = [("rect", Rect()), ("polar", Polar())]
+mp_forms = [("rect", Rect(reduced = false)), ("polar", Polar(reduced = false)),
+            ("rect reduced", Rect()), ("polar reduced", Polar())]
 
 function example_func(d, srating)
     return d + 20/srating*d^2
@@ -155,6 +162,8 @@ function runtests()
             test_matpower_output("../data/pglib_opf_case14_ieee.m")
             test_violations("../data/pglib_opf_case14_ieee.m")
             test_case_start("../data/pglib_opf_case14_ieee.m")
+            test_reduced("../data/pglib_opf_case14_ieee.m")
+            test_reduced_mp("../data/pglib_opf_case3_lmbd.m", "../data/pglib_opf_case3_lmbd_mod.m", [1, .9, .8, .95, 1])
             # The workload runs at precompile time, where coverage does not see it: run it
             # here too, so that a change that breaks it fails a test rather than only a
             # precompile, and its lines are counted.
@@ -187,14 +196,7 @@ function runtests()
                 test_zero_compile("using CUDA; kw = (; backend = CUDABackend())")
             end
             backend isa CPU && @testset "no compilation at run time, $backend" begin
-                # On the KernelAbstractions CPU (POCL) backend, a kernel launch goes
-                # through ThreadTeams (1.4, a KernelAbstractions 0.10 dependency), which
-                # defines a closure method at run time (`ThreadTeams.new_job_closure`).
-                # Precompiled code that reaches a launch therefore fails edge verification
-                # when the package images load and is compiled again; `opf_violations`
-                # evaluates the constraints, so it is. Nothing here can keep it cached.
-                test_zero_compile("using KernelAbstractions; kw = (; backend = CPU())";
-                                  broken = ("opf_violations",))
+                test_zero_compile("using KernelAbstractions; kw = (; backend = CPU())")
             end
 
             # Static AC
@@ -208,7 +210,9 @@ function runtests()
                     end
 
                     if solving && case == solve_case && form_str == solve_form
-                        va64, vm64, pg64, qg64, p64, q64 = v64
+                        # by name: the voltage blocks first, then the full form's generation and flows
+                        va64, vm64 = v64[1], v64[2]
+                        pg64, qg64, p64, q64 = v64.pg, v64.qg, v64.p, v64.q
                         result64 = exasolve(m64, backend; print_level = MadNLP.ERROR)
 
                         result_pm, result_nlp_pm = get!(static_ref_cache, (filename, form_str)) do

@@ -72,7 +72,8 @@ end
 function test_aot()
     r = compile_all(ExaModelsPower)
     @test isfile(r.libpath)
-    @test Set(Symbol.(r.prefixes)) == Set((:acp, :acr, :dcp, :mpacp, :mpacr, :mpdcp))
+    @test Set(Symbol.(r.prefixes)) == Set((:acp, :acr, :dcp, :acpr, :acrr, :dcpr,
+                                           :mpacp, :mpacr, :mpdcp, :mpacpr, :mpacrr, :mpdcpr))
 
     case = "pglib_opf_case14_ieee.m"
     m = CNLPModel(r.libpath, :acp, case)
@@ -88,13 +89,18 @@ function test_aot()
     m3 = CNLPModel(r.libpath, :mpdcp, "pglib_opf_case3_lmbd.m")
     ref3, _, _ = mpopf_model("pglib_opf_case3_lmbd.m",
                              ExaModelsPower.MPOPF_DEFAULT_CURVE;
-                             form = ExaModelsPower.DC())
+                             form = ExaModelsPower.DC(reduced = false))
     @test (m3.meta.nvar, m3.meta.ncon) == (ref3.meta.nvar, ref3.meta.ncon)
+    m3r = CNLPModel(r.libpath, :mpdcpr, "pglib_opf_case3_lmbd.m")
+    ref3r, _, _ = mpopf_model("pglib_opf_case3_lmbd.m", ExaModelsPower.MPOPF_DEFAULT_CURVE;
+                              form = ExaModelsPower.DC())
+    @test (m3r.meta.nvar, m3r.meta.ncon) == (ref3r.meta.nvar, ref3r.meta.ncon)
 
     # The compiled MATPOWER writer writes what `write_matpower_solution` does.
     lib = CNLPLib.load(r.libpath)
     dl(s) = CNLPLib.Libdl.dlsym(lib.handle, s)
-    for (p, form) in (("acp", Polar()), ("acr", Rect()), ("dcp", DC()))
+    for (p, form) in (("acp", Polar(reduced = false)), ("acr", Rect(reduced = false)), ("dcp", DC(reduced = false)),
+                      ("acpr", Polar()), ("acrr", Rect()), ("dcpr", DC()))
         @test ccall(dl(Symbol(p, "_nwriters")), Cint, ()) == 3
         m, v, c = opf_model(case; form)
         res = madnlp(m; print_level = MadNLP.ERROR)

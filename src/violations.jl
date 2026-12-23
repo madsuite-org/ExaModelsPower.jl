@@ -7,7 +7,7 @@ const VIOLATION_GROUPS = (
     power_balance = (:c_active_power_balance, :c_reactive_power_balance),
     power_flow = (:c_to_active_power_flow, :c_to_reactive_power_flow, :c_from_active_power_flow,
                   :c_from_reactive_power_flow, :c_ohms_law, :c_ref_angle),
-    branch_flow = (:c_from_thermal_limit, :c_to_thermal_limit, :p, :q, :pf),
+    branch_flow = (:c_from_thermal_limit, :c_to_thermal_limit, :c_branch_flow_limit, :p, :q, :pf),
     angle_difference = (:c_phase_angle_diff,),
     voltage = (:vm, :c_voltage_magnitude),
     generation = (:pg, :qg),

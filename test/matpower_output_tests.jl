@@ -60,7 +60,9 @@ function test_matpower_output(case)
     # One generator and one branch out of service, so the zero rows are exercised.
     base_case = mp_edit(mp_edit(case, "gen", 5, 8, _ -> 0), "branch", 5, 11, _ -> 0)
     files = Dict{String,String}()
-    for (form_str, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()))
+    for (form_str, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()),
+                             ("polar full", Polar(reduced = false)), ("rect full", Rect(reduced = false)),
+                             ("dc full", DC(reduced = false)))
         @testset "matpower output, $form_str" begin
             out, vars, cons, r = mp_solved(base_case, form)
             files[form_str] = out
@@ -91,6 +93,17 @@ function test_matpower_output(case)
                 mis[Int(l[2])] -= l[16]
             end
             @test maximum(abs, values(mis)) < 1e-6
+            # And the reactive balance, in MVAr (all zero in DC).
+            misq = Dict(Int(b[1]) => -b[4] + b[6] * b[8]^2 for b in bus)
+            for g in gen
+                g[8] != 0 && (misq[Int(g[1])] += g[3])
+            end
+            for l in branch
+                l[11] != 0 || continue
+                misq[Int(l[1])] -= l[15]
+                misq[Int(l[2])] -= l[17]
+            end
+            form isa DC || @test maximum(abs, values(misq)) < 1e-6
 
             # LAM_P is the marginal cost of load: d objective / d PD.
             i = findfirst(b -> b[3] > 0, bus)
@@ -113,6 +126,18 @@ function test_matpower_output(case)
             @test mp_table(again, "bus") == bus
             @test mp_table(again, "gen") == gen
             @test mp_table(again, "branch") == branch
+        end
+    end
+    # A reduced model's flows, computed from the voltages, are the full model's flow variables.
+    for f in ("polar", "rect", "dc")
+        @testset "matpower output, $f reduced == full" begin
+            a, b = mp_table(files[f], "branch"), mp_table(files[f * " full"], "branch")
+            @test isapprox(reduce(vcat, (l[14:17] for l in a)), reduce(vcat, (l[14:17] for l in b)); atol = 1e-5)
+            @test isapprox(reduce(vcat, (l[18:21] for l in a)), reduce(vcat, (l[18:21] for l in b)); atol = 1e-3)
+            # the reactive generation of each bus (the split among a bus's generators is not unique)
+            qbus(file) = (q = Dict{Int,Float64}(); for g in mp_table(file, "gen"); q[Int(g[1])] = get(q, Int(g[1]), 0.0) + g[3]; end; q)
+            qa, qb = qbus(files[f]), qbus(files[f * " full"])
+            @test all(k -> isapprox(qa[k], qb[k]; atol = 1e-3), keys(qb))
         end
     end
     @testset "matpower output, polar == rect" begin
