@@ -1,7 +1,7 @@
 # opf_violations: zero (to the solver's tolerance) at a solution, and each group measures
 # its own blocks, which a perturbation of one block shows.
 function test_violations(case)
-    for (name, form) in (("polar", Polar()), ("rect", Rect()), ("dc", DC()),
+    for (name, form) in (("polar", Polar(reduced = true)), ("rect", Rect(reduced = true)), ("dc", DC(reduced = true)),
                          ("polar full", Polar(reduced = false)), ("rect full", Rect(reduced = false)),
                          ("dc full", DC(reduced = false)))
         @testset "violations, $name" begin

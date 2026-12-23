@@ -204,23 +204,23 @@ spelling; they made every call through them type-unstable and are gone.)
 abstract type OPFForm end
 
 """
-    Polar(; reduced = true)
+    Polar(; reduced = false)
 
-Polar-voltage AC: variables `va`, `vm`. With `reduced = true` (the default) the branch
-flows are expressions of the voltages in the power balance and the thermal limits, and
-the reactive generation is eliminated: the reactive balance at a bus is a range over the
-reactive limits of its generators. With `reduced = false` the flows are variables `p`, `q`
-defined by equality constraints, and `qg` a variable per generator. The two have the same
+Polar-voltage AC: variables `va`, `vm`. With `reduced = false` (the default) the branch
+flows are variables `p`, `q` defined by equality constraints, and `qg` a variable per
+generator. With `reduced = true` the flows are expressions of the voltages in the power
+balance and the thermal limits, and the reactive generation is eliminated: the reactive
+balance at a bus is a range over the reactive limits of its generators. The two have the same
 optimum; the reduced model has `2 × (number of arcs) + (number of generators)` fewer
 variables, `2 × (number of arcs)` fewer equality constraints, and denser thermal-limit rows.
 """
 struct Polar{R} <: OPFForm
     Polar{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
 end
-Polar(; reduced::Bool = true) = Polar{reduced}()
+Polar(; reduced::Bool = false) = Polar{reduced}()
 
 """
-    Rect(; reduced = true)
+    Rect(; reduced = false)
 
 Rectangular-voltage AC: variables `vr`, `vim`, plus the voltage-magnitude rows. `reduced`
 as in [`Polar`](@ref).
@@ -228,20 +228,19 @@ as in [`Polar`](@ref).
 struct Rect{R} <: OPFForm
     Rect{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
 end
-Rect(; reduced::Bool = true) = Rect{reduced}()
+Rect(; reduced::Bool = false) = Rect{reduced}()
 
 """
-    DC(; reduced = true)
+    DC(; reduced = false)
 
-The DC linearization: `va` only, no reactive half. With `reduced = true` (the default) the
-branch flow is an expression of the angles and its bound a linear constraint
-(`c_branch_flow_limit`); with `reduced = false` it is a variable `pf` per branch, defined
-by Ohm's law.
+The DC linearization: `va` only, no reactive half. With `reduced = false` (the default) the
+branch flow is a variable `pf` per branch, defined by Ohm's law; with `reduced = true` it is
+an expression of the angles and its bound a linear constraint (`c_branch_flow_limit`).
 """
 struct DC{R} <: OPFForm
     DC{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
 end
-DC(; reduced::Bool = true) = DC{reduced}()
+DC(; reduced::Bool = false) = DC{reduced}()
 
 # The formulations whose branch flows are expressions rather than variables, and the AC
 # ones of each kind.
@@ -448,8 +447,7 @@ The same recipe instantiates at any case; it is not consumed by the first use.
 - `backend`: the array backend to build against. Default `nothing` (CPU).
 - `T`: the numeric type (default `Float64`).
 - `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`;
-  these are reduced (no branch flow variables, and in AC no `qg`), and `Polar(reduced = false)` and so
-  on keep those variables.
+  `Polar(reduced = true)` and so on eliminate the branch flow variables (and in AC `qg`).
 - `user_callback`: user function that extends the model.
 """
 function opf_recipe(;
@@ -481,8 +479,7 @@ definition rather than two.
 - `backend`: The solver backend to use. Default if nothing.
 - `T`: The numeric type to use (default is `Float64`).
 - `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`;
-  these are reduced (no branch flow variables, and in AC no `qg`), and `Polar(reduced = false)` and so
-  on keep those variables.
+  `Polar(reduced = true)` and so on eliminate the branch flow variables (and in AC `qg`).
 - `user_callback`: User function that extends the model
 - `start`: Starting-point overrides; see [`opf_args`](@ref).
 - `kwargs...`: Additional keyword arguments passed to the model builder.

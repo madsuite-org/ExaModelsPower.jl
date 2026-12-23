@@ -30,15 +30,15 @@ function _emp_models(case::AbstractString; T = Float64, N = length(ExaModelsPowe
         :acp   => static(ExaModelsPower.Polar(reduced = false)),
         :acr   => static(ExaModelsPower.Rect(reduced = false)),
         :dcp   => static(ExaModelsPower.DC(reduced = false)),
-        :acpr  => static(ExaModelsPower.Polar()),
-        :acrr  => static(ExaModelsPower.Rect()),
-        :dcpr  => static(ExaModelsPower.DC()),
+        :acpr  => static(ExaModelsPower.Polar(reduced = true)),
+        :acrr  => static(ExaModelsPower.Rect(reduced = true)),
+        :dcpr  => static(ExaModelsPower.DC(reduced = true)),
         :mpacp => multi(ExaModelsPower.Polar(reduced = false)),
         :mpacr => multi(ExaModelsPower.Rect(reduced = false)),
         :mpdcp => multi(ExaModelsPower.DC(reduced = false)),
-        :mpacpr => multi(ExaModelsPower.Polar()),
-        :mpacrr => multi(ExaModelsPower.Rect()),
-        :mpdcpr => multi(ExaModelsPower.DC()),
+        :mpacpr => multi(ExaModelsPower.Polar(reduced = true)),
+        :mpacrr => multi(ExaModelsPower.Rect(reduced = true)),
+        :mpdcpr => multi(ExaModelsPower.DC(reduced = true)),
     ]
 end
 

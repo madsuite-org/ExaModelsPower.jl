@@ -1,12 +1,12 @@
-# reduced = true (the default): the formulation without branch flow variables, and in AC
+# reduced = true: the formulation without branch flow variables, and in AC
 # without reactive generation. Its constraints, at a solution of the full form with those
 # variables dropped, take the values of the full form's constraints (the reactive balance
 # shifted by the bus's reactive generation); and it solves to the full form's optimum.
 _blk(b, v) = v[(b.offset + 1):(b.offset + ExaModels.total(b.size))]
 
 function test_reduced(case)
-    for (name, full, reduced) in (("polar", Polar(reduced = false), Polar()), ("rect", Rect(reduced = false), Rect()),
-                                  ("dc", DC(reduced = false), DC()))
+    for (name, full, reduced) in (("polar", Polar(), Polar(reduced = true)), ("rect", Rect(), Rect(reduced = true)),
+                                  ("dc", DC(), DC(reduced = true)))
         @testset "reduced == full, $name" begin
             ac = !(full isa DC)
             m, v, c = opf_model(case; form = full)
@@ -68,8 +68,8 @@ end
 # The multi-period models: reduced (the default) and full give the same optimum, with and
 # without storage.
 function test_reduced_mp(case, case_storage, curve)
-    for (name, full, reduced) in (("polar", Polar(reduced = false), Polar()), ("rect", Rect(reduced = false), Rect()),
-                                  ("dc", DC(reduced = false), DC()))
+    for (name, full, reduced) in (("polar", Polar(), Polar(reduced = true)), ("rect", Rect(), Rect(reduced = true)),
+                                  ("dc", DC(), DC(reduced = true)))
         for (label, file) in (("", case), (", storage", case_storage))
             @testset "multi-period reduced == full, $name$label" begin
                 m, v, _ = mpopf_model(file, curve; form = full)

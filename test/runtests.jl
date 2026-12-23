@@ -72,11 +72,11 @@ mp_stor_test_cases = [("../data/pglib_opf_case3_lmbd_mod.m", "case3", "../data/c
 # callbacks, and against the full forms in reduced_tests.jl.
 static_forms = [("rect", Rect(reduced = false), ACRPowerModel, test_rect_voltage),
                 ("polar", Polar(reduced = false), ACPPowerModel, test_polar_voltage),
-                ("rect reduced", Rect(), ACRPowerModel, test_rect_voltage),
-                ("polar reduced", Polar(), ACPPowerModel, test_polar_voltage)]
+                ("rect reduced", Rect(reduced = true), ACRPowerModel, test_rect_voltage),
+                ("polar reduced", Polar(reduced = true), ACPPowerModel, test_polar_voltage)]
 
 mp_forms = [("rect", Rect(reduced = false)), ("polar", Polar(reduced = false)),
-            ("rect reduced", Rect()), ("polar reduced", Polar())]
+            ("rect reduced", Rect(reduced = true)), ("polar reduced", Polar(reduced = true))]
 
 function example_func(d, srating)
     return d + 20/srating*d^2

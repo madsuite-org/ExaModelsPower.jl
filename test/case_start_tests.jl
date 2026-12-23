@@ -1,9 +1,9 @@
 # start = :case: the starting point is the case file's voltages and dispatch, so a
 # model built from a solved case starts at that solution, and solves in fewer iterations.
 function test_case_start(case)
-    for (name, form, blocks) in (("polar", Polar(), (:va, :vm, :pg)),
-                                 ("rect", Rect(), (:vr, :vim, :pg)),
-                                 ("dc", DC(), (:va, :pg)),
+    for (name, form, blocks) in (("polar", Polar(reduced = true), (:va, :vm, :pg)),
+                                 ("rect", Rect(reduced = true), (:vr, :vim, :pg)),
+                                 ("dc", DC(reduced = true), (:va, :pg)),
                                  ("polar full", Polar(reduced = false), (:va, :vm, :pg, :qg)))
         @testset "case start, $name" begin
             m, v, c = opf_model(case; form)
@@ -52,7 +52,7 @@ end
 # case_start places the same values for a model on another backend (a GPU), and returns a
 # host Vector.
 function test_case_start_backend(case, backend)
-    for form in (Polar(), Rect(), DC(), Polar(reduced = false))
+    for form in (Polar(reduced = true), Rect(reduced = true), DC(reduced = true), Polar())
         m, _, _ = opf_model(case; form)
         mb, _, _ = opf_model(case; form, backend)
         s = case_start(case, mb)
