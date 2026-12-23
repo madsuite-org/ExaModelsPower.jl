@@ -57,17 +57,13 @@ function _copy_block!(x, v, a)
     copyto!(b, a)
     return x
 end
-_place_start!(x, ::Polar, r, d) =
-    (_copy_block!(x, r.va, d.va_start); _copy_block!(x, r.vm, d.vm_start);
-     _copy_block!(x, r.pg, d.pg_start); _copy_block!(x, r.qg, d.qg_start))
-_place_start!(x, ::Rect, r, d) =
-    (_copy_block!(x, r.vr, d.vr_start); _copy_block!(x, r.vim, d.vim_start);
-     _copy_block!(x, r.pg, d.pg_start); _copy_block!(x, r.qg, d.qg_start))
-_place_start!(x, ::Polar{true}, r, d) =
-    (_copy_block!(x, r.va, d.va_start); _copy_block!(x, r.vm, d.vm_start); _copy_block!(x, r.pg, d.pg_start))
-_place_start!(x, ::Rect{true}, r, d) =
-    (_copy_block!(x, r.vr, d.vr_start); _copy_block!(x, r.vim, d.vim_start); _copy_block!(x, r.pg, d.pg_start))
+_place_start!(x, form::Union{Polar, Rect}, r, d) =
+    (_place_voltages!(x, form, r, d); _copy_block!(x, r.pg, d.pg_start); _place_qg!(x, form, r, d))
 _place_start!(x, ::DC, r, d) = (_copy_block!(x, r.va, d.va_start); _copy_block!(x, r.pg, d.pg_start))
+_place_voltages!(x, ::Polar, r, d) = (_copy_block!(x, r.va, d.va_start); _copy_block!(x, r.vm, d.vm_start))
+_place_voltages!(x, ::Rect, r, d) = (_copy_block!(x, r.vr, d.vr_start); _copy_block!(x, r.vim, d.vim_start))
+_place_qg!(x, ::FullAC, r, d) = _copy_block!(x, r.qg, d.qg_start)
+_place_qg!(x, ::ReducedAC, r, d) = x
 
 """
     write_case_start(out, case_file, model, x, y, zl, zu; objective = NaN, status = "")

@@ -59,6 +59,8 @@ function test_reduced(case)
             @test all(w -> 0 <= w < 1e-6, opf_violations(mr, rr.solution))
 
             @test length(case_start(case, mr)) == mr.meta.nvar
+            # the instance report counts the same buses, generators and branches
+            @test first(split(opf_report_instance(case, mr), ';')) == first(split(opf_report_instance(case, m), ';'))
         end
     end
 end

@@ -20,13 +20,14 @@ end
 # A placeholder supports field access and deferred arithmetic — `data.bus`,
 # `length(data.gen)`, `-data.rate_a` — and nothing else.  An array built to a
 # deferred size, a broadcast, or a comprehension has no symbolic form, and
-# `ExaModels` refuses them rather than silently mis-building.  Three things in
+# `ExaModels` refuses them rather than silently mis-building.  The things in
 # this model were written that way before, and none of them is dropped: each
 # becomes a value `opf_args` computes and passes in as ordinary data.
 #
 #   * starting points, previously `fill!(similar(data.bus, T), one(T))`;
 #   * the rectangular form's squared voltage bounds, previously `data.vmin.^2`;
-#   * the thermal limits' `-Inf` lower bounds, previously a filled array.
+#   * the thermal limits' `-Inf` lower bounds, previously a filled array;
+#   * the reactive limits summed per bus, the range of a reduced form's reactive balance.
 #
 # `opf_args` is the adapter between what a *user* has — a case file, and
 # preferences about how to start — and what the recipe (and, past it, the
@@ -102,9 +103,6 @@ model = ExaModel(ac_opf_recipe()[1], args...)
 opf_args(filename; T::Type{TT} = Float64, backend = nothing, start = (;)) where {TT} =
     opf_args(filename, T, backend, start)
 
-# The positional method is the one a compiled library calls: `::Type{T}` makes
-# `T` a static parameter, where the keyword form leaves it a `Type`-typed value
-# that nothing downstream can specialize on.
 function _bus_sum(gen, v, nbus)
     s = zeros(eltype(v), nbus)
     for (k, g) in enumerate(gen)
@@ -113,6 +111,9 @@ function _bus_sum(gen, v, nbus)
     return s
 end
 
+# The positional method is the one a compiled library calls: `::Type{T}` makes
+# `T` a static parameter, where the keyword form leaves it a `Type`-typed value
+# that nothing downstream can specialize on.
 function opf_args(filename, ::Type{T}, backend = nothing, start = (;)) where {T}
     p = parse_ac_power_data(filename, T)
     s = merge(_default_start(T), _start_overrides(start))
@@ -209,7 +210,9 @@ defined by equality constraints, and `qg` a variable per generator. The two have
 optimum; the reduced model has `2 × (number of arcs) + (number of generators)` fewer
 variables, `2 × (number of arcs)` fewer equality constraints, and denser thermal-limit rows.
 """
-struct Polar{R} <: OPFForm end
+struct Polar{R} <: OPFForm
+    Polar{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
+end
 Polar(; reduced::Bool = true) = Polar{reduced}()
 
 """
@@ -218,7 +221,9 @@ Polar(; reduced::Bool = true) = Polar{reduced}()
 Rectangular-voltage AC: variables `vr`, `vim`, plus the voltage-magnitude rows. `reduced`
 as in [`Polar`](@ref).
 """
-struct Rect{R} <: OPFForm end
+struct Rect{R} <: OPFForm
+    Rect{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
+end
 Rect(; reduced::Bool = true) = Rect{reduced}()
 
 """
@@ -229,13 +234,16 @@ branch flow is an expression of the angles and its bound a linear constraint
 (`c_branch_flow_limit`); with `reduced = false` it is a variable `pf` per branch, defined
 by Ohm's law.
 """
-struct DC{R} <: OPFForm end
+struct DC{R} <: OPFForm
+    DC{R}() where {R} = R isa Bool ? new{R}() : throw(ArgumentError("reduced must be a Bool, got $(repr(R))"))
+end
 DC(; reduced::Bool = true) = DC{reduced}()
 
-# The formulations whose branch flows are expressions rather than variables.
+# The formulations whose branch flows are expressions rather than variables, and the AC
+# ones of each kind.
 const ReducedForm = Union{Polar{true}, Rect{true}, DC{true}}
-
-
+const FullAC = Union{Polar{false}, Rect{false}}
+const ReducedAC = Union{Polar{true}, Rect{true}}
 
 # ── variables ────────────────────────────────────────────────────────────────
 
@@ -255,9 +263,6 @@ end
 # (with their defining equations) or expressions of the voltages, whether an AC
 # formulation has the reactive generation `qg`, and so whether the reactive balance is an
 # equality or a range. Everything else is shared.
-const FullAC = Union{Polar{false}, Rect{false}}
-const ReducedAC = Union{Polar{true}, Rect{true}}
-
 function add_generation!(core, form, d)
     core, P = add_active_generation!(core, form, d)
     core, Q = add_reactive_generation!(core, form, d)
@@ -438,7 +443,9 @@ The same recipe instantiates at any case; it is not consumed by the first use.
 # Arguments
 - `backend`: the array backend to build against. Default `nothing` (CPU).
 - `T`: the numeric type (default `Float64`).
-- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`.
+- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`;
+  these are reduced (no branch flow variables, and in AC no `qg`), and `Polar(reduced = false)` and so
+  on keep those variables.
 - `user_callback`: user function that extends the model.
 """
 function opf_recipe(;
@@ -469,7 +476,9 @@ definition rather than two.
 - `filename::String`: Path to the data file.
 - `backend`: The solver backend to use. Default if nothing.
 - `T`: The numeric type to use (default is `Float64`).
-- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`.
+- `form`: the formulation, an [`OPFForm`](@ref) instance — `Polar()` (default), `Rect()` or `DC()`;
+  these are reduced (no branch flow variables, and in AC no `qg`), and `Polar(reduced = false)` and so
+  on keep those variables.
 - `user_callback`: User function that extends the model
 - `start`: Starting-point overrides; see [`opf_args`](@ref).
 - `kwargs...`: Additional keyword arguments passed to the model builder.

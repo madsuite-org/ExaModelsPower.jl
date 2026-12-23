@@ -54,8 +54,9 @@ load curve, which is why they are per-`N` in a way the static ones are not.
 
 `path` defaults to the shared depot entry `"@emp"`.
 
-The static models (`acp`, `acr`, `dcp`) also carry three writers, each called as
-`acp_write_<name>(id, out, x, y, zl, zu, objective, status)` (likewise `acr_`, `dcp_`):
+The static models (`acp`, `acr`, `dcp` and the reduced `acpr`, `acrr`, `dcpr`) also carry
+three writers, each called as `acp_write_<name>(id, out, x, y, zl, zu, objective, status)`
+(likewise for the others):
 
 - `matpower`, [`write_matpower_solution`](@ref): a solved MATPOWER case for the case file
   the instance was built from.
@@ -72,7 +73,7 @@ size) and [`opf_report_solution`](@ref) (the generation cost and the largest vio
 each group).
 
 ```julia
-compile_all(ExaModelsPower)                        # all six, into "@emp"
+compile_all(ExaModelsPower)                        # all twelve, into "@emp"
 compile_all(ExaModelsPower; only = [:acp, :dcp])
 ```
 """

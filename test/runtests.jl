@@ -210,7 +210,9 @@ function runtests()
                     end
 
                     if solving && case == solve_case && form_str == solve_form
-                        va64, vm64, pg64, qg64, p64, q64 = v64
+                        # by name: the voltage blocks first, then the full form's generation and flows
+                        va64, vm64 = v64[1], v64[2]
+                        pg64, qg64, p64, q64 = v64.pg, v64.qg, v64.p, v64.q
                         result64 = exasolve(m64, backend; print_level = MadNLP.ERROR)
 
                         result_pm, result_nlp_pm = get!(static_ref_cache, (filename, form_str)) do

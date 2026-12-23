@@ -18,7 +18,6 @@ function parse_mp_power_data(filename, N, corrective_action_ratio, ::Type{T}) wh
         refarray = [(i,t) for i in raw.ref_buses, t in 1:N],
         barray = [(;b, t = t) for b in raw.branch, t in 1:N ],
         busarray = [(;b, t = t) for b in raw.bus, t in 1:N ],
-        arcarray = [(;a, t = t) for a in raw.arc, t in 1:N ],
         genarray = [(;g, t = t) for g in raw.gen, t in 1:N ],
         storarray = [(;s, t = t) for s in raw.storage, t in 1:N],
         branch_rate_a = [br.rate_a for br in raw.branch],
@@ -93,7 +92,7 @@ end
 #
 # DC is a third formulation rather than a special case: no reactive half, flows
 # per branch instead of per arc, ohms law in place of the four branch flows,
-# and no thermal limits. The ramp rate is on `pg` and carries over unchanged.
+# and no thermal limits (a reduced DC model bounds its flow expressions instead). The ramp rate is on `pg` and carries over unchanged.
 
 # A variable block read at period `t`, so that the static expressions apply per period.
 struct AtPeriod{V, T}
@@ -148,8 +147,10 @@ function add_thermal_limits_mp!(core, form, data, F, V)
         lcon = data.rep.ninf_b)
     return core, (; c_from_thermal_limit, c_to_thermal_limit)
 end
-add_thermal_mp!(core, form::FullAC, data, F) = add_thermal_limits_mp!(core, form, data, F, nothing)
-add_thermal_mp!(core, ::Union{DC, ReducedAC}, data, F) = (core, (;))
+# early, with the flow variables (`V = nothing`), or late, with the voltages
+add_thermal_mp!(core, form::FullAC, data, F, ::Nothing) = add_thermal_limits_mp!(core, form, data, F, nothing)
+add_thermal_mp!(core, form::ReducedAC, data, F, V::NamedTuple) = add_thermal_limits_mp!(core, form, data, F, V)
+add_thermal_mp!(core, form, data, F, V) = (core, (;))
 
 """
     MPOPF_DEFAULT_CURVE
@@ -194,7 +195,7 @@ multi-period library is per-`(N, curve)` and the case file is the one value
 that crosses the boundary.
 
 The N-expanded bounds are grouped under `rep` rather than spread across the top
-level: there are fifteen of them, and `map` over a NamedTuple stops inferring
+level: there are 28 of them, and `map` over a NamedTuple stops inferring
 elementwise past 31 fields, which would leave the whole argument tuple with
 concrete names and no value types.
 """
@@ -236,7 +237,7 @@ function _mp_narrow(d, N, ::Type{T}) where {T}
     return (;
         bus = d.bus, gen = d.gen, arc = d.arc, branch = d.branch, storage = d.storage,
         refarray = d.refarray, barray = d.barray, busarray = d.busarray,
-        arcarray = d.arcarray, genarray = d.genarray, storarray = d.storarray,
+        genarray = d.genarray, storarray = d.storarray,
         ramparray = d.genarray[:, 2:N],
         storarray_tail = d.storarray[:, 2:N],
         storarray_head = d.storarray[:, 1],
@@ -250,7 +251,7 @@ function build_base_mpopf(core, form, data, N)
 
     @add_obj(core, o, gen_cost(g, G.pg[g.i, t]) for (g, t) in data.genarray)
 
-    core, thermal = add_thermal_mp!(core, form, data, F)
+    core, thermal = add_thermal_mp!(core, form, data, F, nothing)
 
     @add_con(core, c_ramp_rate,
         c_ramp(G.pg[g.i, t-1], G.pg[g.i, t]) for (g, t) in data.ramparray;
@@ -365,10 +366,10 @@ function add_extras_mp!(core, form::Rect, data, N, V)
         c_voltage_magnitude_rect(V.vr[b.i, t], V.vim[b.i, t]) for (b, t) in data.busarray;
         lcon = data.rep.vmin2,
         ucon = data.rep.vmax2)
-    core, th = add_reduced_thermal_mp!(core, form, data, V)
+    core, th = add_thermal_mp!(core, form, data, (;), V)
     return core, (; c_voltage_magnitude, th...)
 end
-add_extras_mp!(core, form::Polar, data, N, V) = add_reduced_thermal_mp!(core, form, data, V)
+add_extras_mp!(core, form::Polar, data, N, V) = add_thermal_mp!(core, form, data, (;), V)
 add_extras_mp!(core, ::DC{false}, data, N, V) = (core, (;))
 
 # The bound of the eliminated flow variable `pf`, as a constraint.
@@ -378,8 +379,7 @@ function add_extras_mp!(core, form::DC{true}, data, N, V)
     return core, (; c_branch_flow_limit)
 end
 
-add_reduced_thermal_mp!(core, form::ReducedAC, data, V) = add_thermal_limits_mp!(core, form, data, (;), V)
-add_reduced_thermal_mp!(core, ::FullAC, data, V) = (core, (;))
+
 
 function add_mpopf_cons(core, form, data, N, Nbus, vars, cons, ::Type{T} = Float64) where {T}
     core, V = add_voltage_mp!(core, form, data, Nbus, N, T)
@@ -645,7 +645,8 @@ Construct a multi-period AC optimal power flow (MPOPF) model using different for
 - `N::Int`: Number of time periods (inferred if not provided).
 - `corrective_action_ratio::Float64`: Ratio of corrective power action allowed (default = 0.1).
 - `backend`: Optimization solver backend (deault = nothing).
-- `form::OPFForm`: the formulation — `Polar()` (default), `Rect()` or `DC()`.
+- `form::OPFForm`: the formulation — `Polar()` (default), `Rect()` or `DC()`, reduced unless
+  given `reduced = false` (see [`Polar`](@ref)).
 - `T::Type`: Floating-point type for numeric variables (default = `Float64`).
 - `storage_complementarity_constraint::Bool`: Whether to enforce complementarity for storage (only for some methods, default = false).
 - `user_callback`: User function that extends the model

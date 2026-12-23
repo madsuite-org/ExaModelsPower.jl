@@ -19,7 +19,9 @@ The output is `case_file` with, in MATPOWER's units and column order:
 
 - `bus`: `VM`, `VA` (degrees) updated; `LAM_P`, `LAM_Q` (\$/MWh, \$/MVArh per hour of
   objective), `MU_VMAX`, `MU_VMIN` (per p.u.) appended;
-- `gen`: `PG`, `QG` (MW, MVAr) and `VG` updated; `MU_PMAX`, `MU_PMIN`, `MU_QMAX`,
+- `gen`: `PG`, `QG` (MW, MVAr) and `VG` updated (for a reduced AC formulation, which has
+  no `qg`, `QG` splits each bus's reactive injection among its generators in proportion to
+  their ranges: only the bus total is determined by the model); `MU_PMAX`, `MU_PMIN`, `MU_QMAX`,
   `MU_QMIN` (per MW, per MVAr) appended;
 - `branch`: `PF`, `QF`, `PT`, `QT` (MW, MVAr), `MU_SF`, `MU_ST` (per MVA),
   `MU_ANGMIN`, `MU_ANGMAX` (per degree) appended.
@@ -158,14 +160,17 @@ _mp_data(::ReducedForm, case_file) = only(opf_args(case_file, Float64, nothing))
 _mp_flows(::Union{Polar{false},Rect{false}}, vars, x, d) = (_mp_blk(vars.p, x), _mp_blk(vars.q, x))
 function _mp_flows(form::Union{Polar{true},Rect{true}}, vars, x, d)
     br = collect(d.branch)
-    V = form isa Polar ? (; vm = collect(_mp_blk(vars.vm, x)), va = collect(_mp_blk(vars.va, x))) :
-                         (; vr = collect(_mp_blk(vars.vr, x)), vim = collect(_mp_blk(vars.vim, x)))
+    V = _mp_point(form, vars, x)
     # `Val`s written out, not built from a `Symbol` at run time: the flows must be inferable
     # (`--trim=safe` compiles this writer into the library)
     p = [[ac_flow_expr(form, Val(:ta), b, V) for b in br]; [ac_flow_expr(form, Val(:fa), b, V) for b in br]]
     q = [[ac_flow_expr(form, Val(:tr), b, V) for b in br]; [ac_flow_expr(form, Val(:fr), b, V) for b in br]]
     return p, q
 end
+
+# The voltage blocks at `x`, as the flow expressions read them.
+_mp_point(::Polar, vars, x) = (; vm = collect(_mp_blk(vars.vm, x)), va = collect(_mp_blk(vars.va, x)))
+_mp_point(::Rect, vars, x) = (; vr = collect(_mp_blk(vars.vr, x)), vim = collect(_mp_blk(vars.vim, x)))
 
 # The reactive generation and the multipliers of its limits: the variable `qg` and its
 # bounds, or, in a reduced formulation, the bus's reactive injection split among its
@@ -176,7 +181,7 @@ _mp_qg(::Union{Polar{false},Rect{false}}, vars, cons, x, y, zl, zu, base, vm, q,
 function _mp_qg(::Union{Polar{true},Rect{true}}, vars, cons, x, y, zl, zu, base, vm, q, d)
     bus, gen, br = collect(d.bus), collect(d.gen), collect(d.branch)
     nbr = length(br)
-    inj = [b.qd - b.bs * vm[i]^2 for (i, b) in enumerate(bus)]
+    inj = [c_reactive_power_balance_demand_polar(b, vm[i]) for (i, b) in enumerate(bus)]
     for (l, b) in enumerate(br)
         inj[b.f_bus] += q[l]
         inj[b.t_bus] += q[l + nbr]
