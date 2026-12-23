@@ -75,7 +75,8 @@ static_forms = [("rect", Rect(reduced = false), ACRPowerModel, test_rect_voltage
                 ("rect reduced", Rect(), ACRPowerModel, test_rect_voltage),
                 ("polar reduced", Polar(), ACPPowerModel, test_polar_voltage)]
 
-mp_forms = [("rect", Rect(reduced = false)), ("polar", Polar(reduced = false))]
+mp_forms = [("rect", Rect(reduced = false)), ("polar", Polar(reduced = false)),
+            ("rect reduced", Rect()), ("polar reduced", Polar())]
 
 function example_func(d, srating)
     return d + 20/srating*d^2
@@ -162,6 +163,7 @@ function runtests()
             test_violations("../data/pglib_opf_case14_ieee.m")
             test_case_start("../data/pglib_opf_case14_ieee.m")
             test_reduced("../data/pglib_opf_case14_ieee.m")
+            test_reduced_mp("../data/pglib_opf_case3_lmbd.m", "../data/pglib_opf_case3_lmbd_mod.m", [1, .9, .8, .95, 1])
             # The workload runs at precompile time, where coverage does not see it: run it
             # here too, so that a change that breaks it fails a test rather than only a
             # precompile, and its lines are counted.

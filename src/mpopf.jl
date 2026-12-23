@@ -95,40 +95,61 @@ end
 # per branch instead of per arc, ohms law in place of the four branch flows,
 # and no thermal limits. The ramp rate is on `pg` and carries over unchanged.
 
-function add_gen_vars_mp!(core, ::Union{Polar,Rect}, data, N)
-    @add_var(core, pg, length(data.gen), N; lvar = data.rep.pmin, uvar = data.rep.pmax)
-    @add_var(core, qg, length(data.gen), N; lvar = data.rep.qmin, uvar = data.rep.qmax)
-    return core, (; pg, qg)
+# A variable block read at period `t`, so that the static expressions apply per period.
+struct AtPeriod{V, T}
+    v::V
+    t::T
 end
+@inline Base.getindex(a::AtPeriod, i) = a.v[i, a.t]
+@inline at_period(X::NamedTuple, t) = map(v -> AtPeriod(v, t), X)
+@inline at_period(::Nothing, t) = nothing
+
+function add_gen_vars_mp!(core, form::Union{Polar,Rect}, data, N)
+    @add_var(core, pg, length(data.gen), N; lvar = data.rep.pmin, uvar = data.rep.pmax)
+    core, Q = add_reactive_gen_vars_mp!(core, form, data, N)
+    return core, (; pg, Q...)
+end
+
+function add_reactive_gen_vars_mp!(core, ::FullAC, data, N)
+    @add_var(core, qg, length(data.gen), N; lvar = data.rep.qmin, uvar = data.rep.qmax)
+    return core, (; qg)
+end
+add_reactive_gen_vars_mp!(core, ::ReducedAC, data, N) = (core, (;))
 
 function add_gen_vars_mp!(core, ::DC, data, N)
     @add_var(core, pg, length(data.gen), N; lvar = data.rep.pmin, uvar = data.rep.pmax)
     return core, (; pg)
 end
 
-function add_flow_vars_mp!(core, ::Union{Polar,Rect}, data, N)
+function add_flow_vars_mp!(core, ::FullAC, data, N)
     @add_var(core, p, length(data.arc), N; lvar = data.rep.nrate_a, uvar = data.rep.rate_a)
     @add_var(core, q, length(data.arc), N; lvar = data.rep.nrate_a, uvar = data.rep.rate_a)
     return core, (; p, q)
 end
 
-function add_flow_vars_mp!(core, ::DC, data, N)
+function add_flow_vars_mp!(core, ::DC{false}, data, N)
     @add_var(core, pf, length(data.branch), N;
         lvar = data.rep.nbranch_rate_a, uvar = data.rep.branch_rate_a)
     return core, (; pf)
 end
+add_flow_vars_mp!(core, ::ReducedForm, data, N) = (core, (;))
 
-# Thermal limits need both halves of the flow, so they are AC-only.
-function add_thermal_mp!(core, ::Union{Polar,Rect}, data, F)
+# Thermal limits need both halves of the flow, so they are AC-only. A full formulation
+# adds them with its flow variables, before the voltages exist; a reduced one, whose flows
+# are expressions of the voltages, adds them with its extras (add_extras_mp!).
+function add_thermal_limits_mp!(core, form, data, F, V)
     @add_con(core, c_from_thermal_limit,
-        c_thermal_limit(b, F.p[b.f_idx, t], F.q[b.f_idx, t]) for (b, t) in data.barray;
+        c_thermal_limit(b, flow(form, :ta, b, at_period(F, t), at_period(V, t)),
+                        flow(form, :tr, b, at_period(F, t), at_period(V, t))) for (b, t) in data.barray;
         lcon = data.rep.ninf_b)
     @add_con(core, c_to_thermal_limit,
-        c_thermal_limit(b, F.p[b.t_idx, t], F.q[b.t_idx, t]) for (b, t) in data.barray;
+        c_thermal_limit(b, flow(form, :fa, b, at_period(F, t), at_period(V, t)),
+                        flow(form, :fr, b, at_period(F, t), at_period(V, t))) for (b, t) in data.barray;
         lcon = data.rep.ninf_b)
     return core, (; c_from_thermal_limit, c_to_thermal_limit)
 end
-add_thermal_mp!(core, ::DC, data, F) = (core, (;))
+add_thermal_mp!(core, form::FullAC, data, F) = add_thermal_limits_mp!(core, form, data, F, nothing)
+add_thermal_mp!(core, ::Union{DC, ReducedAC}, data, F) = (core, (;))
 
 """
     MPOPF_DEFAULT_CURVE
@@ -194,6 +215,8 @@ function _mp_narrow(d, N, ::Type{T}) where {T}
     rep = (;
         pmin = repeat(d.pmin, 1, N), pmax = repeat(d.pmax, 1, N),
         qmin = repeat(d.qmin, 1, N), qmax = repeat(d.qmax, 1, N),
+        bus_qmin = repeat(_bus_sum(d.gen, d.qmin, length(d.bus)), 1, N),
+        bus_qmax = repeat(_bus_sum(d.gen, d.qmax, length(d.bus)), 1, N),
         rate_a = repeat(d.rate_a, 1, N), nrate_a = repeat(-d.rate_a, 1, N),
         branch_rate_a = repeat(d.branch_rate_a, 1, N),
         nbranch_rate_a = repeat(-d.branch_rate_a, 1, N),
@@ -259,32 +282,15 @@ function add_voltage_mp!(core, ::DC, data, Nbus, N, ::Type{T}) where {T}
     return core, (; va)
 end
 
-# The same expressions as the static body, read at `[i, t]` rather than `[i]`.
-@inline c_ref_mp(::Union{Polar,DC}, V, i, t) = c_ref_angle_polar(V.va[i, t])
-@inline c_ref_mp(::Rect, V, i, t) = c_ref_angle_rect(V.vr[i, t], V.vim[i, t])
+# The static expressions, read at period `t`.
+@inline c_ref_mp(form, V, i, t) = c_ref(form, at_period(V, t), i)
+@inline c_angle_mp(form, b, V, t) = c_angle(form, b, at_period(V, t))
+@inline c_bal_p_mp(form, b, V, t) = c_bal_p(form, b, at_period(V, t))
+@inline c_bal_q_mp(form, b, V, t) = c_bal_q(form, b, at_period(V, t))
+@inline ac_flow_mp(form, s, b, F, V, t) = ac_flow(form, s, b, at_period(F, t), at_period(V, t))
+@inline flow_mp(form, s, b, F, V, t) = flow(form, s, b, at_period(F, t), at_period(V, t))
 
-@inline c_angle_mp(::Union{Polar,DC}, b, V, t) =
-    c_phase_angle_diff_polar(b, V.va[b.f_bus, t], V.va[b.t_bus, t])
-@inline c_angle_mp(::Rect, b, V, t) =
-    c_phase_angle_diff_rect(b, V.vr[b.f_bus, t], V.vr[b.t_bus, t], V.vim[b.f_bus, t], V.vim[b.t_bus, t])
-
-@inline c_bal_p_mp(::Polar, b, V, t) = c_active_power_balance_demand_polar(b, V.vm[b.i, t])
-@inline c_bal_p_mp(::Rect, b, V, t) = c_active_power_balance_demand_rect(b, V.vr[b.i, t], V.vim[b.i, t])
-@inline c_bal_p_mp(::DC, b, V, t) = c_active_power_balance_dc(b)
-@inline c_bal_q_mp(::Polar, b, V, t) = c_reactive_power_balance_demand_polar(b, V.vm[b.i, t])
-@inline c_bal_q_mp(::Rect, b, V, t) = c_reactive_power_balance_demand_rect(b, V.vr[b.i, t], V.vim[b.i, t])
-
-@inline ac_flow_mp(f, s::Symbol, b, F, V, t) = ac_flow_mp(f, Val(s), b, F, V, t)
-@inline ac_flow_mp(::Polar, ::Val{:ta}, b, F, V, t) = c_to_active_power_flow_polar(b, F.p[b.f_idx, t], V.vm[b.f_bus, t], V.vm[b.t_bus, t], V.va[b.f_bus, t], V.va[b.t_bus, t])
-@inline ac_flow_mp(::Polar, ::Val{:tr}, b, F, V, t) = c_to_reactive_power_flow_polar(b, F.q[b.f_idx, t], V.vm[b.f_bus, t], V.vm[b.t_bus, t], V.va[b.f_bus, t], V.va[b.t_bus, t])
-@inline ac_flow_mp(::Polar, ::Val{:fa}, b, F, V, t) = c_from_active_power_flow_polar(b, F.p[b.t_idx, t], V.vm[b.f_bus, t], V.vm[b.t_bus, t], V.va[b.f_bus, t], V.va[b.t_bus, t])
-@inline ac_flow_mp(::Polar, ::Val{:fr}, b, F, V, t) = c_from_reactive_power_flow_polar(b, F.q[b.t_idx, t], V.vm[b.f_bus, t], V.vm[b.t_bus, t], V.va[b.f_bus, t], V.va[b.t_bus, t])
-@inline ac_flow_mp(::Rect, ::Val{:ta}, b, F, V, t) = c_to_active_power_flow_rect(b, F.p[b.f_idx, t], V.vr[b.f_bus, t], V.vr[b.t_bus, t], V.vim[b.f_bus, t], V.vim[b.t_bus, t])
-@inline ac_flow_mp(::Rect, ::Val{:tr}, b, F, V, t) = c_to_reactive_power_flow_rect(b, F.q[b.f_idx, t], V.vr[b.f_bus, t], V.vr[b.t_bus, t], V.vim[b.f_bus, t], V.vim[b.t_bus, t])
-@inline ac_flow_mp(::Rect, ::Val{:fa}, b, F, V, t) = c_from_active_power_flow_rect(b, F.p[b.t_idx, t], V.vr[b.f_bus, t], V.vr[b.t_bus, t], V.vim[b.f_bus, t], V.vim[b.t_bus, t])
-@inline ac_flow_mp(::Rect, ::Val{:fr}, b, F, V, t) = c_from_reactive_power_flow_rect(b, F.q[b.t_idx, t], V.vr[b.f_bus, t], V.vr[b.t_bus, t], V.vim[b.f_bus, t], V.vim[b.t_bus, t])
-
-function add_flow_cons_mp!(core, form::Union{Polar,Rect}, data, V, F)
+function add_flow_cons_mp!(core, form::FullAC, data, V, F)
     @add_con(core, c_to_active_power_flow, ac_flow_mp(form, :ta, b, F, V, t) for (b, t) in data.barray)
     @add_con(core, c_to_reactive_power_flow, ac_flow_mp(form, :tr, b, F, V, t) for (b, t) in data.barray)
     @add_con(core, c_from_active_power_flow, ac_flow_mp(form, :fa, b, F, V, t) for (b, t) in data.barray)
@@ -293,12 +299,13 @@ function add_flow_cons_mp!(core, form::Union{Polar,Rect}, data, V, F)
                     c_from_active_power_flow, c_from_reactive_power_flow)
 end
 
-function add_flow_cons_mp!(core, ::DC, data, V, F)
+function add_flow_cons_mp!(core, ::DC{false}, data, V, F)
     @add_con(core, c_ohms_law,
         c_ohms_law_dcopf(br, F.pf[br.i, t], V.va[br.f_bus, t], V.va[br.t_bus, t])
         for (br, t) in data.barray)
     return core, (; c_ohms_law)
 end
+add_flow_cons_mp!(core, ::ReducedForm, data, V, F) = (core, (;))
 
 # The balance ROWS and the appends into them are separate steps because the
 # rectangular form inserts its voltage-magnitude rows BETWEEN them. Appending a
@@ -308,8 +315,20 @@ end
 # the same way for the same reason.)
 function add_balance_cons_mp!(core, form::Union{Polar,Rect}, data, V)
     @add_con(core, c_active_power_balance, c_bal_p_mp(form, b, V, t) for (b, t) in data.busarray)
-    @add_con(core, c_reactive_power_balance, c_bal_q_mp(form, b, V, t) for (b, t) in data.busarray)
+    core, c_reactive_power_balance = add_reactive_balance_mp!(core, form, data, V)
     return core, (; c_active_power_balance, c_reactive_power_balance)
+end
+
+# An equality with the reactive generation as a variable, a range over its limits without
+# (as add_reactive_balance! in the static body).
+function add_reactive_balance_mp!(core, form::FullAC, data, V)
+    @add_con(core, c_reactive_power_balance, c_bal_q_mp(form, b, V, t) for (b, t) in data.busarray)
+    return core, c_reactive_power_balance
+end
+function add_reactive_balance_mp!(core, form::ReducedAC, data, V)
+    @add_con(core, c_reactive_power_balance, c_bal_q_mp(form, b, V, t) for (b, t) in data.busarray;
+        lcon = data.rep.bus_qmin, ucon = data.rep.bus_qmax)
+    return core, c_reactive_power_balance
 end
 
 function add_balance_cons_mp!(core, form::DC, data, V)
@@ -317,31 +336,50 @@ function add_balance_cons_mp!(core, form::DC, data, V)
     return core, (; c_active_power_balance)
 end
 
-function add_balance_appends_mp!(core, ::Union{Polar,Rect}, data, Nbus, B, G, F)
+function add_balance_appends_mp!(core, form::Union{Polar,Rect}, data, Nbus, B, G, F, V)
     c_active_power_balance, c_reactive_power_balance = B.c_active_power_balance, B.c_reactive_power_balance
-    @add_con!(core, c_active_power_balance, a.bus + Nbus*(t-1) => F.p[a.i, t] for (a, t) in data.arcarray)
-    @add_con!(core, c_reactive_power_balance, a.bus + Nbus*(t-1) => F.q[a.i, t] for (a, t) in data.arcarray)
+    @add_con!(core, c_active_power_balance, b.f_bus + Nbus*(t-1) => flow_mp(form, :ta, b, F, V, t) for (b, t) in data.barray)
+    @add_con!(core, c_active_power_balance, b.t_bus + Nbus*(t-1) => flow_mp(form, :fa, b, F, V, t) for (b, t) in data.barray)
+    @add_con!(core, c_reactive_power_balance, b.f_bus + Nbus*(t-1) => flow_mp(form, :tr, b, F, V, t) for (b, t) in data.barray)
+    @add_con!(core, c_reactive_power_balance, b.t_bus + Nbus*(t-1) => flow_mp(form, :fr, b, F, V, t) for (b, t) in data.barray)
     @add_con!(core, c_active_power_balance, g.bus + Nbus*(t-1) => -G.pg[g.i, t] for (g, t) in data.genarray)
-    @add_con!(core, c_reactive_power_balance, g.bus + Nbus*(t-1) => -G.qg[g.i, t] for (g, t) in data.genarray)
-    return core
+    return add_reactive_gen_appends_mp!(core, form, data, Nbus, c_reactive_power_balance, G)
 end
 
-function add_balance_appends_mp!(core, ::DC, data, Nbus, B, G, F)
+function add_reactive_gen_appends_mp!(core, ::FullAC, data, Nbus, c, G)
+    @add_con!(core, c, g.bus + Nbus*(t-1) => -G.qg[g.i, t] for (g, t) in data.genarray)
+    return core
+end
+add_reactive_gen_appends_mp!(core, ::ReducedAC, data, Nbus, c, G) = core
+
+function add_balance_appends_mp!(core, form::DC, data, Nbus, B, G, F, V)
     c_active_power_balance = B.c_active_power_balance
     @add_con!(core, c_active_power_balance, g.bus + Nbus*(t-1) => -G.pg[g.i, t] for (g, t) in data.genarray)
-    @add_con!(core, c_active_power_balance, br.f_bus + Nbus*(t-1) => F.pf[br.i, t] for (br, t) in data.barray)
-    @add_con!(core, c_active_power_balance, br.t_bus + Nbus*(t-1) => -F.pf[br.i, t] for (br, t) in data.barray)
+    @add_con!(core, c_active_power_balance, br.f_bus + Nbus*(t-1) => flow_mp(form, :dc, br, F, V, t) for (br, t) in data.barray)
+    @add_con!(core, c_active_power_balance, br.t_bus + Nbus*(t-1) => -flow_mp(form, :dc, br, F, V, t) for (br, t) in data.barray)
     return core
 end
 
-function add_extras_mp!(core, ::Rect, data, N, V)
+function add_extras_mp!(core, form::Rect, data, N, V)
     @add_con(core, c_voltage_magnitude,
         c_voltage_magnitude_rect(V.vr[b.i, t], V.vim[b.i, t]) for (b, t) in data.busarray;
         lcon = data.rep.vmin2,
         ucon = data.rep.vmax2)
-    return core, (; c_voltage_magnitude)
+    core, th = add_reduced_thermal_mp!(core, form, data, V)
+    return core, (; c_voltage_magnitude, th...)
 end
-add_extras_mp!(core, ::Union{Polar,DC}, data, N, V) = (core, (;))
+add_extras_mp!(core, form::Polar, data, N, V) = add_reduced_thermal_mp!(core, form, data, V)
+add_extras_mp!(core, ::DC{false}, data, N, V) = (core, (;))
+
+# The bound of the eliminated flow variable `pf`, as a constraint.
+function add_extras_mp!(core, form::DC{true}, data, N, V)
+    @add_con(core, c_branch_flow_limit, flow_mp(form, :dc, br, (;), V, t) for (br, t) in data.barray;
+        lcon = data.rep.nbranch_rate_a, ucon = data.rep.branch_rate_a)
+    return core, (; c_branch_flow_limit)
+end
+
+add_reduced_thermal_mp!(core, form::ReducedAC, data, V) = add_thermal_limits_mp!(core, form, data, (;), V)
+add_reduced_thermal_mp!(core, ::FullAC, data, V) = (core, (;))
 
 function add_mpopf_cons(core, form, data, N, Nbus, vars, cons, ::Type{T} = Float64) where {T}
     core, V = add_voltage_mp!(core, form, data, Nbus, N, T)
@@ -352,7 +390,7 @@ function add_mpopf_cons(core, form, data, N, Nbus, vars, cons, ::Type{T} = Float
         ucon = data.rep.angmax)
     core, balcons = add_balance_cons_mp!(core, form, data, V)
     core, extras = add_extras_mp!(core, form, data, N, V)
-    core = add_balance_appends_mp!(core, form, data, Nbus, balcons, vars, vars)
+    core = add_balance_appends_mp!(core, form, data, Nbus, balcons, vars, vars, V)
     return core, merge(vars, V),
            merge(cons, (; c_ref_angle), flowcons, (; c_phase_angle_diff), balcons, extras)
 end
@@ -366,8 +404,6 @@ end
 # through the index arithmetic below unchanged.
 function build_mpopf_body(core, form, data, N, Nbus, user_callback, ::Type{T} = Float64;
                           storage_complementarity_constraint = false, has_storage = true) where {T}
-    form isa ReducedForm && throw(ArgumentError(
-        "multi-period models keep the branch flow variables: use $(nameof(typeof(form)))(reduced = false)"))
     core, vars, cons = build_base_mpopf(core, form, data, N)
     core, vars, cons = add_mpopf_cons(core, form, data, N, Nbus, vars, cons, T)
     if has_storage
@@ -388,7 +424,7 @@ how many variable blocks there are — so a compiled library is per-(N, curve,
 storage-shape). The network size is NOT: the bus axis is the extent of the
 data, so one recipe instantiates any case. Close it with [`mpopf_args`](@ref).
 """
-function mpopf_recipe(; N, has_storage = false, form::OPFForm = Polar(reduced = false), backend = nothing,
+function mpopf_recipe(; N, has_storage = false, form::OPFForm = Polar(), backend = nothing,
                       T = Float64, user_callback = dummy_extension,
                       storage_complementarity_constraint = false)
     core, data = ExaCore(T; backend = backend, nargs = Val(1))
@@ -397,8 +433,6 @@ function mpopf_recipe(; N, has_storage = false, form::OPFForm = Polar(reduced = 
 end
 
 function build_mpopf(data, Nbus, N, form, user_callback; backend = nothing, T = Float64, storage_complementarity_constraint = false, kwargs...)
-    form isa ReducedForm && throw(ArgumentError(
-        "multi-period models keep the branch flow variables: use $(nameof(typeof(form)))(reduced = false)"))
     core = ExaCore(T; backend = backend)
 
     core, vars, cons = build_base_mpopf(core, form, data, N)
@@ -635,7 +669,7 @@ function mpopf_model(
     N = length(curve),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(reduced = false),
+    form::OPFForm = Polar(),
     T = Float64,
     storage_complementarity_constraint = false,
     user_callback = dummy_extension,
@@ -657,7 +691,7 @@ function mpopf_model(
     N = size(pd, 2),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(reduced = false),
+    form::OPFForm = Polar(),
     T = Float64,
     storage_complementarity_constraint = false,
     user_callback = dummy_extension,
@@ -680,7 +714,7 @@ function mpopf_model(
     N = length(curve),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(reduced = false),
+    form::OPFForm = Polar(),
     T = Float64,
     user_callback = dummy_extension,
     kwargs...,
@@ -701,7 +735,7 @@ function mpopf_model(
     N = size(pd, 2),
     corrective_action_ratio = 0.1,
     backend = nothing,
-    form::OPFForm = Polar(reduced = false),
+    form::OPFForm = Polar(),
     T = Float64,
     storage_complementarity_constraint = false,
     user_callback = dummy_extension,

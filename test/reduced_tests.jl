@@ -62,3 +62,25 @@ function test_reduced(case)
         end
     end
 end
+
+# The multi-period models: reduced (the default) and full give the same optimum, with and
+# without storage.
+function test_reduced_mp(case, case_storage, curve)
+    for (name, full, reduced) in (("polar", Polar(reduced = false), Polar()), ("rect", Rect(reduced = false), Rect()),
+                                  ("dc", DC(reduced = false), DC()))
+        for (label, file) in (("", case), (", storage", case_storage))
+            @testset "multi-period reduced == full, $name$label" begin
+                m, v, _ = mpopf_model(file, curve; form = full)
+                mr, vr, _ = mpopf_model(file, curve; form = reduced)
+                @test mr.meta.nvar < m.meta.nvar
+                @test !any(k -> hasfield(typeof(vr), k), (:qg, :p, :q, :pf))
+                r = madnlp(m; print_level = MadNLP.ERROR, tol = 1e-8)
+                rr = madnlp(mr; print_level = MadNLP.ERROR, tol = 1e-8)
+                @test r.status == MadNLP.SOLVE_SUCCEEDED
+                @test rr.status == MadNLP.SOLVE_SUCCEEDED
+                @test rr.objective ≈ r.objective rtol = 1e-6
+                @test Array(solution(rr, vr.pg)) ≈ Array(solution(r, v.pg)) atol = 1e-4
+            end
+        end
+    end
+end
