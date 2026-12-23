@@ -8,32 +8,32 @@
 model</code></pre><pre><code class="nohighlight hljs">An ExaModel{Float64, CUDACore.CuArray{Float64, 1, CUDACore.DeviceMemory}, ...}
 
   Problem name: Generic
-   All variables: ████████████████████ 344    All constraints: ████████████████████ 795   
-            free: ███████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 118               free: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0     
+   All variables: ████████████████████ 290    All constraints: ████████████████████ 795   
+            free: █████████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 118               free: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0     
            lower: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0                lower: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0     
            upper: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0                upper: ██████████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 372   
-         low/upp: ████████████⋅⋅⋅⋅⋅⋅⋅⋅ 191            low/upp: █████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 186   
-           fixed: ███⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 35               fixed: ██████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 237   
+         low/upp: ██████████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 137            low/upp: ███████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 240   
+           fixed: ███⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 35               fixed: █████⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 183   
           infeas: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0               infeas: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0     
-            nnzh: ( 76.94% sparsity)   13682           linear: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0     
+            nnzh: ( 67.57% sparsity)   13682           linear: ⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅⋅ 0     
                                                     nonlinear: ████████████████████ 795   
-                                                         nnzj: ( 98.11% sparsity)   5181  
+                                                         nnzj: ( 97.78% sparsity)   5127  
                                                      lin_nnzj: (------% sparsity)         
-                                                     nln_nnzj: ( 98.11% sparsity)   5181  
+                                                     nln_nnzj: ( 97.78% sparsity)   5127  
 
 </code></pre><p>Once the model is built, we can generate a solution using MadNLP.</p><pre><code class="language-julia hljs">result = madnlp(model; tol=1e-6)</code></pre><pre><code class="nohighlight hljs">&quot;Execution stats: Optimal Solution Found (tol = 1.0e-06).&quot;</code></pre><p>Once a solution has been generated, the values of any of the variables in the model can be unpacked using the vars NamedTuple.</p><pre><code class="language-julia hljs">solution(result, vars.vm)[1:10]</code></pre><pre><code class="nohighlight hljs">10-element CUDACore.CuArray{Float64, 1, CUDACore.DeviceMemory}:
- 1.0224128816421225
- 1.0292784213558548
- 1.0302722995973999
- 1.0600010135927707
- 1.058072649228284
- 1.051936071279905
- 1.0473385787347593
- 1.045966567512178
- 1.0600010466337966
- 1.0555982599802953</code></pre><p>Result also stores the objective value.</p><pre><code class="language-julia hljs">result.objective</code></pre><pre><code class="nohighlight hljs">97213.10108657627</code></pre><p>ExaModelsPower supports solving the OPF in either polar or rectangular coordinates.</p><pre><code class="language-julia hljs">model, vars, cons = ac_opf_model(
+ 1.0224128323205715
+ 1.0292783938737422
+ 1.0302722703557103
+ 1.0600010135929376
+ 1.0580726583965623
+ 1.0519360798053952
+ 1.0473385792867018
+ 1.0459666237048066
+ 1.0600010466338252
+ 1.0555981989773366</code></pre><p>Result also stores the objective value.</p><pre><code class="language-julia hljs">result.objective</code></pre><pre><code class="nohighlight hljs">97213.10125746693</code></pre><p>ExaModelsPower supports solving the OPF in either polar or rectangular coordinates.</p><pre><code class="language-julia hljs">model, vars, cons = ac_opf_model(
     &quot;pglib_opf_case118_ieee.m&quot;;
     form = Rect()
 )
 result = madnlp(model; tol=1e-6)
-result.objective</code></pre><pre><code class="nohighlight hljs">97213.60755027055</code></pre><p>In this case, the objective value and performance speed is comparable. However, for some cases, MadNLP can only solve the problem on one of the two available coordinate systems.</p><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../">« Introduction</a><a class="docs-footer-nextpage" href="../mpopf_demo/">Multi-period OPF »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 23 December 2026 01:52">Wednesday 23 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+result.objective</code></pre><pre><code class="nohighlight hljs">97213.60755024242</code></pre><p>In this case, the objective value and performance speed is comparable. However, for some cases, MadNLP can only solve the problem on one of the two available coordinate systems.</p><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../">« Introduction</a><a class="docs-footer-nextpage" href="../mpopf_demo/">Multi-period OPF »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 23 December 2026 02:10">Wednesday 23 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
