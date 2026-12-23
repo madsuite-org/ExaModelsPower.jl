@@ -18,6 +18,9 @@ jobs:
     uses: madsuite-org/cnlplib/.github/workflows/library.yml@main
     with:
       name: emp
+      # the self-hosted Mac: GitHub's macOS runners are often not available, and a
+      # cancelled build keeps the nightly from being published
+      macos-runs-on: '["self-hosted", "macOS"]'
       # ExaModelsCompiler from ExaModels.jl main: Windows bundles need #392, in no release yet
       examodelscompiler-rev: "2bd8054526b39312b7555f323112b311b0e772ac"
     permissions:
