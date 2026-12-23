@@ -19,10 +19,17 @@ using ExaModelsPower, MadNLP
 model, vars, cons = ac_opf_model("pglib_opf_case118_ieee.m"; form = Polar())
 result = madnlp(model; tol = 1e-6)
 
-# DC OPF
+# The same problem without the branch flow variables, which become expressions of the
+# voltages, and without the reactive generation; reduced = false is the default
+model, vars, cons = ac_opf_model("pglib_opf_case118_ieee.m"; form = Polar(reduced = true))
+result = madnlp(model; tol = 1e-6)
+
+# DC OPF; DC(reduced = true) makes the branch flows expressions of the angles
 model, vars, cons = dcopf_model("pglib_opf_case118_ieee.m")
 result = madnlp(model; tol = 1e-6)
 ```
+
+`Rect` takes `reduced` too, and so do the multi-period models.
 
 On an NVIDIA GPU, build the model with `backend = CUDABackend()` and solve it with
 [CuMadNLP](https://github.com/madsuite-org/MadNLP.jl):
