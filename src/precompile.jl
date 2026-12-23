@@ -97,7 +97,7 @@ function _precompile_workload(backend; T = nothing)
     _evaluate_callbacks(m)
     backend === nothing && build(case; backend)        # an explicit `backend = nothing`
     _call(dcopf_model, case; kw...)
-    for form in (Polar(), Rect(), DC(), Reduced(Polar()), Reduced(Rect()))
+    for form in (Polar(), Rect(), DC(), Reduced(Polar()), Reduced(Rect()), Reduced(DC()))
         m = build(case; kw..., form)
         _evaluate_callbacks(m)
         isempty(kw) || build(case; form, kw...)

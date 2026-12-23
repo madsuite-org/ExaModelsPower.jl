@@ -218,6 +218,14 @@ function c_ohms_law_dcopf(br, pf, va_f, va_t)
     return -b_val * (va_f - va_t) - pf
 end
 
+# The DC branch flow as an expression of the angles, for `Reduced(DC())`:
+# `c_ohms_law_dcopf(br, pf, va_f, va_t)` is this expression minus `pf`.
+function active_power_flow_dc(br, va_f, va_t)
+    r2_x2 = br.br_r^2 + br.br_x^2
+    b_val = -br.br_x / r2_x2
+    return -b_val * (va_f - va_t)
+end
+
 function c_active_power_balance_dc(b)
     return b.pd + b.gs
 end

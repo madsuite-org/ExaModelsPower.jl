@@ -57,13 +57,15 @@ end
 
 # The formulation a model was built with, by dispatch on its voltage block:
 # `vm` (polar), `vr` (rectangular), or neither (DC).
-# A polar or rectangular model without the flow variables `p` is `Reduced`.
-_mp_form(r::NamedTuple) = _mp_form(Val(hasfield(typeof(r), :vm)), Val(hasfield(typeof(r), :vr)), Val(hasfield(typeof(r), :p)))
+# A model without its flow variables (`p` in AC, `pf` in DC) is `Reduced`.
+_mp_form(r::NamedTuple) = _mp_form(Val(hasfield(typeof(r), :vm)), Val(hasfield(typeof(r), :vr)),
+                                   Val(hasfield(typeof(r), :p) || hasfield(typeof(r), :pf)))
 _mp_form(::Val{true}, ::Val{false}, ::Val{true}) = Polar()
 _mp_form(::Val{false}, ::Val{true}, ::Val{true}) = Rect()
+_mp_form(::Val{false}, ::Val{false}, ::Val{true}) = DC()
 _mp_form(::Val{true}, ::Val{false}, ::Val{false}) = Reduced(Polar())
 _mp_form(::Val{false}, ::Val{true}, ::Val{false}) = Reduced(Rect())
-_mp_form(::Val{false}, ::Val{false}, ::Val) = DC()
+_mp_form(::Val{false}, ::Val{false}, ::Val{false}) = Reduced(DC())
 
 function write_matpower_solution(
     io::IO, case_file::AbstractString, vars, cons, x, y, zl, zu;

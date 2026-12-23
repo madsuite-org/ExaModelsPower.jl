@@ -199,17 +199,18 @@ struct DC <: OPFForm end
 """
     Reduced(form)
 
-The AC formulation `form` (`Polar()` or `Rect()`) with the branch flows eliminated:
-no flow variables `p`, `q` and no flow equations. The flow of each branch end enters the
-power balance and the thermal limit as an expression of the voltages. The optimum is the
-one of `form`; the model has `2 × (number of arcs)` fewer variables and equality
-constraints, at the cost of denser thermal-limit rows.
+The formulation `form` (`Polar()`, `Rect()` or `DC()`) with the branch flows eliminated:
+no flow variables and no flow equations. The flow enters the power balance and the flow
+limit as an expression of the voltages (of the angles in `DC()`). The optimum is the one of
+`form`. In `Polar()` and `Rect()` the model has `2 × (number of arcs)` fewer variables and
+equality constraints, at the cost of denser thermal-limit rows; in `DC()` it has one
+variable fewer per branch, and the flow bound becomes a linear constraint on the angles.
 
 ```julia
 opf_model("pglib_opf_case118_ieee.m"; form = Reduced(Polar()))
 ```
 """
-struct Reduced{F <: Union{Polar, Rect}} <: OPFForm
+struct Reduced{F <: Union{Polar, Rect, DC}} <: OPFForm
     form::F
 end
 
@@ -406,6 +407,24 @@ function add_thermal_reduced!(core, f, d, V)
 end
 
 add_extras_reduced!(core, f::Polar, d, V) = add_thermal_reduced!(core, f, d, V)
+
+function add_balance_reduced!(core, f::DC, d, V, G)
+    @add_con(core, c_active_power_balance, c_bal_p(f, b, V) for b in d.bus)
+    @add_con!(core, c_active_power_balance, g.bus => -G.pg[g.i] for g in d.gen)
+    @add_con!(core, c_active_power_balance,
+        br.f_bus => active_power_flow_dc(br, V.va[br.f_bus], V.va[br.t_bus]) for br in d.branch)
+    @add_con!(core, c_active_power_balance,
+        br.t_bus => -active_power_flow_dc(br, V.va[br.f_bus], V.va[br.t_bus]) for br in d.branch)
+    return core, (; c_active_power_balance)
+end
+
+# The bound of the eliminated flow variable `pf`, as a constraint.
+function add_extras_reduced!(core, ::DC, d, V)
+    @add_con(core, c_branch_flow_limit,
+        active_power_flow_dc(br, V.va[br.f_bus], V.va[br.t_bus]) for br in d.branch;
+        lcon = -d.branch_rate_a, ucon = d.branch_rate_a)
+    return core, (; c_branch_flow_limit)
+end
 
 function add_extras_reduced!(core, f::Rect, d, V)
     core, th = add_thermal_reduced!(core, f, d, V)
